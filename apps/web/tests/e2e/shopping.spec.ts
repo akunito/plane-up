@@ -424,78 +424,104 @@ test.describe("shopping app @shopping", () => {
         }
       };
       for (const sheet of Array.from(document.styleSheets)) walk(sheet.cssRules);
-      // The worst row the seed lacks: a long name, a long list name and a badge (measured on the Realme: the
-      // list name covered the item name by 40 px at 130 % and the badge left the row at 200 %).
-      const box = Array.from(document.querySelectorAll("input[type=checkbox]")).find((b) =>
-        /Nappies/.test(b.getAttribute("aria-label") ?? "")
-      )!;
-      const row = box.closest("label.row")!;
-      const name = row.querySelector(":scope > .name")!;
-      const meta = row.querySelector(":scope > .sub.inline")!;
-      name.firstChild!.textContent = "Washing-up liquid concentrate lemon";
-      meta.firstChild!.textContent = "Groceries and household";
-      const badge = row.querySelector(":scope > .badge")!;
+      // The worst rows the seed lacks, each with a long name (measured on the Realme before APLANE-85: the list name
+      // covered the item name by 40 px at 130 % and the badge left the row at 200 %). APLANE-85: a row carries no
+      // list name unless its item name repeats in another list (ToBuy.tsx listLabelled, unit-tested), so three
+      // shapes are measured: a plain row (Nappies: badge), a pinned row (Bread: pin icon + badge), and the same
+      // pinned row in its repeated-name shape (list name + icon + badge, the DOM listLabelled renders, built here
+      // because the seed has no repeated name in the shopping view).
+      // oxlint-disable-next-line unicorn/consistent-function-scoping
+      const rowFor = (item: string) =>
+        Array.from(document.querySelectorAll("input[type=checkbox]"))
+          .find((b) => new RegExp(`^${item}:`).test(b.getAttribute("aria-label") ?? ""))!
+          .closest("label.row")!;
+      const plain = rowFor("Nappies");
+      const pinned = rowFor("Bread");
+      for (const r of [plain, pinned])
+        r.querySelector(":scope > .name")!.firstChild!.textContent = "Washing-up liquid concentrate lemon";
+      if (plain.querySelector(":scope > .sub")) throw new Error("APLANE-85: a unique-name row still has a list label");
+      const icon = pinned.querySelector(":scope > .sub.inline.icon-only");
+      if (!icon?.querySelector('[role="img"][aria-label="Pinned"]') || /Pinned/.test(icon.textContent ?? ""))
+        throw new Error("APLANE-85: a pinned row should show the named pin icon and no 'Pinned' word");
+      const badge = plain.querySelector(":scope > .badge")!;
+      type Shape = { name: number; overlap: number };
+      // oxlint-disable-next-line unicorn/consistent-function-scoping
+      const shape = (row: Element): Shape => {
+        const nr = row.querySelector(":scope > .name")!.getBoundingClientRect();
+        let overlap = 0;
+        for (const part of Array.from(row.querySelectorAll(":scope > .sub, :scope > .badge"))) {
+          const range = document.createRange();
+          range.selectNodeContents(part);
+          for (const rect of Array.from(range.getClientRects()))
+            if (
+              rect.width &&
+              rect.left < nr.right - 1 &&
+              rect.right > nr.left &&
+              rect.top < nr.bottom &&
+              rect.bottom > nr.top
+            )
+              overlap = Math.max(overlap, nr.right - rect.left);
+        }
+        return { name: Math.round(nr.width), overlap: Math.round(overlap) };
+      };
       const out: Record<
         string,
-        { name: number; overlap: number; out: number; sideways: number; edge: number; badgeShort: number }
+        { shapes: Record<string, Shape>; out: number; sideways: number; edge: number; badgeShort: number }
       > = {};
-      for (const k of [1, 1.3, 2]) {
-        for (const [r, px] of base) r.style.fontSize = `${px * k}px`;
-        root.style.setProperty("--font-scale", String(scale * k));
-        // Sequential on purpose: each scale is measured after the previous one is replaced.
-        // oxlint-disable-next-line no-await-in-loop
-        await wait(200);
-        const nr = name.getBoundingClientRect();
-        const range = document.createRange();
-        range.selectNodeContents(meta);
-        let overlap = 0;
-        for (const rect of Array.from(range.getClientRects()))
-          if (
-            rect.width &&
-            rect.left < nr.right - 1 &&
-            rect.right > nr.left &&
-            rect.top < nr.bottom &&
-            rect.bottom > nr.top
-          )
-            overlap = Math.max(overlap, nr.right - rect.left);
-        const labelled = Array.from(document.querySelectorAll("label.row"));
-        const rows = Array.from(document.querySelectorAll(".row"));
-        out[String(k)] = {
-          name: Math.round(nr.width),
-          overlap: Math.round(overlap),
-          out: labelled.filter(
-            (x) => x.lastElementChild!.getBoundingClientRect().right > x.getBoundingClientRect().right + 1
-          ).length,
-          sideways:
-            rows.filter((x) => x.scrollWidth > x.clientWidth + 1).length +
-            (document.scrollingElement!.scrollWidth > innerWidth ? 1 : 0),
-          // At normal size the badge stays on one line: compared by height with a one-line copy, not by rounded
-          // widths (a fraction of a pixel less already wraps it, and Math.round hid that).
-          badgeShort: (() => {
-            const clone = badge.cloneNode(true) as HTMLElement;
-            clone.style.cssText = "position:absolute;visibility:hidden;width:max-content;white-space:nowrap";
-            row.append(clone);
-            const oneLine = clone.getBoundingClientRect().height;
-            clone.remove();
-            return badge.getBoundingClientRect().height > oneLine + 1 ? 1 : 0;
-          })(),
-          // The top bar's counter and the workspace picker stay inside the screen (both widened the page at 200 %).
-          edge: Array.from(document.querySelectorAll(".topbar > *, .select.workspace")).filter(
-            (e) => e.getBoundingClientRect().right > document.documentElement.clientWidth + 1
-          ).length,
-        };
-      }
+      const measure = async (withList: boolean) => {
+        for (const k of [1, 1.3, 2]) {
+          for (const [r, px] of base) r.style.fontSize = `${px * k}px`;
+          root.style.setProperty("--font-scale", String(scale * k));
+          // Sequential on purpose: each scale is measured after the previous one is replaced.
+          // oxlint-disable-next-line no-await-in-loop
+          await wait(200);
+          const labelled = Array.from(document.querySelectorAll("label.row"));
+          const rows = Array.from(document.querySelectorAll(".row"));
+          out[`${withList ? "list" : "bare"}@${k}`] = {
+            shapes: withList
+              ? { "repeated-name pinned": shape(pinned) }
+              : { plain: shape(plain), pinned: shape(pinned) },
+            out: labelled.filter(
+              (x) => x.lastElementChild!.getBoundingClientRect().right > x.getBoundingClientRect().right + 1
+            ).length,
+            sideways:
+              rows.filter((x) => x.scrollWidth > x.clientWidth + 1).length +
+              (document.scrollingElement!.scrollWidth > innerWidth ? 1 : 0),
+            // At normal size the badge stays on one line: compared by height with a one-line copy, not by rounded
+            // widths (a fraction of a pixel less already wraps it, and Math.round hid that).
+            badgeShort: (() => {
+              const clone = badge.cloneNode(true) as HTMLElement;
+              clone.style.cssText = "position:absolute;visibility:hidden;width:max-content;white-space:nowrap";
+              plain.append(clone);
+              const oneLine = clone.getBoundingClientRect().height;
+              clone.remove();
+              return badge.getBoundingClientRect().height > oneLine + 1 ? 1 : 0;
+            })(),
+            // The top bar's counter and the workspace picker stay inside the screen (both widened the page at 200 %).
+            edge: Array.from(document.querySelectorAll(".topbar > *, .select.workspace")).filter(
+              (e) => e.getBoundingClientRect().right > document.documentElement.clientWidth + 1
+            ).length,
+          };
+        }
+      };
+      await measure(false);
+      // The repeated-name shape: the longest real list name, before the icon, the floor rules back in force.
+      icon.classList.remove("icon-only");
+      icon.prepend(document.createTextNode("Botiquín y suplementos / Apteczka i suplementy"));
+      await measure(true);
       return { out, scale };
     });
     // The floor was 60 px for 15 px text; it scales with the text (APLANE-78: × 0.9 → 54 px, the same letters).
     const floor = 60 * fontScale;
-    expect(result["1"]!.badgeShort, "badge wrapped at 100 %").toBe(0);
-    for (const k of ["1", "1.3", "2"]) {
-      expect(result[k]!.name, `name width at ${k}`).toBeGreaterThan(floor);
-      expect(result[k]!.overlap, `list name over the item name at ${k}`).toBe(0);
-      expect(result[k]!.out, `badges off the row at ${k}`).toBe(0);
-      expect(result[k]!.sideways, `rows scrolling sideways at ${k}`).toBe(0);
-      expect(result[k]!.edge, `top bar or workspace picker past the edge at ${k}`).toBe(0);
+    expect(result["bare@1"]!.badgeShort, "badge wrapped at 100 %").toBe(0);
+    for (const [k, r] of Object.entries(result)) {
+      for (const [row, sh] of Object.entries(r.shapes)) {
+        expect(sh.name, `${row} row: name width at ${k}`).toBeGreaterThan(floor);
+        expect(sh.overlap, `${row} row: icon, list name or badge over the item name at ${k}`).toBe(0);
+      }
+      expect(r.out, `badges off the row at ${k}`).toBe(0);
+      expect(r.sideways, `rows scrolling sideways at ${k}`).toBe(0);
+      expect(r.edge, `top bar or workspace picker past the edge at ${k}`).toBe(0);
     }
   });
 
@@ -830,6 +856,7 @@ const shot = async (page: Page, name: string, target?: Locator) => {
 // pinned rows first in the inventory, the sheet's Delete item. The new names create their baselines.
 // Renamed again "-a78": the fields follow the smaller text too (16px kept on iOS only).
 // Renamed "-b26" (2026-11-26): text back to × 0.9, controls × 0.85, the Pinned section in the inventory.
+// vs-01 and vs-09 renamed "-a85" (2026-11-30): to-buy rows without the list name and without the "Pinned" word.
 test.describe("@visual-shopping", () => {
   test.skip(!INV, "the image under test has no shopping app");
   test.use({ storageState: authFile("qa-inv-ana") });
@@ -845,7 +872,7 @@ test.describe("@visual-shopping", () => {
     // Renamed when pinned rows gained "bought … (by …)" (APLANE-67, S17): the new name creates its baseline.
     // Renamed again with the Plane menu toggle and the counter as icons in the top bar (APLANE-73; again when
     // the pin became the filled one: an earlier dev run had made a baseline with the outline pin).
-    await shot(page, "vs-01-list-b26");
+    await shot(page, "vs-01-list-a85");
   });
 
   test("VS-02 shopping mode", async ({ page }) => {
@@ -897,7 +924,7 @@ test.describe("@visual-shopping", () => {
     const nav = page.getByRole("dialog", { name: "Plane" });
     await expect(nav.getByRole("button", { name: /Home$/ })).toBeVisible();
     // Renamed when the entries gained Plane's icons, and for the filled pin in the counter behind the scrim.
-    await shot(page, "vs-09-menu-b26");
+    await shot(page, "vs-09-menu-a85");
   });
 
   test("VS-08 waiting and unapplied", async ({ page }) => {

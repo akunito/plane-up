@@ -573,7 +573,10 @@ select {
   flex: none;
 }
 
-/* In a row the list name and hint shrink and wrap, right-aligned, and the name keeps a floor: with text at 130 %
+/* APLANE-85: a to-buy row shows its list name only when the item's name repeats in another list among the rows
+   shown (ToBuy.tsx listLabelled), plus the pin icon when pinned. The rules below are for that list-name case; the
+   icon-only case is the .icon-only rule after them.
+   In a row the list name and hint shrink and wrap, right-aligned, and the name keeps a floor: with text at 130 %
    a pinned row's "Pinned · bought …" took the whole width and squeezed the name to one letter per line (phase 9,
    measured on the Realme). The 130 % / 200 % measurements below were made at the text sizes before APLANE-78
    (text since × 0.9, the em floors scale with it). */
@@ -595,11 +598,19 @@ select {
   overflow-wrap: anywhere;
 }
 
+/* APLANE-85: the pin icon alone (no list name): fixed size, no floor — the list-name floor would pad it to 2.5em. */
+.row > .sub.inline.icon-only {
+  flex: none;
+  min-width: 0;
+}
+
 .row > .name.grow {
   min-width: min(5em, 30%);
 }
 
-/* The badge can shrink (see .row > .sub.inline for why it waits for the list name in practice) and, at 200 % text
+/* The badge can shrink (see .row > .sub.inline for why it waits for the list name in practice, on the rows that
+   still show one; next to the pin icon alone the icon never shrinks, so the name, down to its floor, and the
+   badge share it) and, at 200 % text
    with a classic scrollbar (330 px), breaks inside a word rather than leave the row ('Needed' stuck out 5 px,
    'Running low' 7 px). */
 .row > .badge {

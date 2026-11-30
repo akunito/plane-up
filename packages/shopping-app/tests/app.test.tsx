@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createQueue, makeLock, newUuid, OP_VERSION, tap } from "@plane/inventory";
 import { App } from "../src/app";
 import { leave } from "../src/screens/Nav";
+import { nameKey } from "../src/screens/ToBuy";
 import { Controller, DONE_RESET_MS } from "../src/controller";
 import { memoryStore } from "../src/store";
 import type { AppStore } from "../src/store";
@@ -363,6 +364,120 @@ describe("the to-buy list", () => {
     expect(within(screen.getByRole("region", { name: "Out" })).getByText("Detergent")).toBeTruthy();
     expect(within(screen.getByRole("region", { name: "Needed" })).getByText("Milk")).toBeTruthy();
     expect(api.calls.some((c) => c.method === "PUT" && c.path.endsWith("/preferences/"))).toBe(true);
+  });
+
+  it("rows carry no list name and a pinned row only the named pin icon (APLANE-85)", async () => {
+    const orderId = newUuid();
+    await boot(catalog(), "#/", undefined, (a) =>
+      a.server.apply(
+        [{ v: 1, client_op_id: newUuid(), queue_id: null, target: WIPES, op: "mark_ordered", args: { order_id: orderId, quantity: 3 } }],
+        BO.id
+      )
+    );
+    const rowOf = (item: string) => document.querySelector(`[data-item="${item}"]`) as HTMLElement;
+    const bread = rowOf(BREAD);
+    expect(bread.textContent).not.toMatch(/Groceries|Pinned/);
+    expect(within(bread).getByRole("img", { name: "Pinned" })).toBeTruthy();
+    const milk = rowOf(MILK);
+    expect(milk.textContent).not.toMatch(/Groceries/);
+    expect(within(milk).queryByRole("img", { name: "Pinned" })).toBeNull();
+    // Bought online: the units hint stays, the list name goes.
+    const protein = rowOf(PROTEIN);
+    expect(protein.textContent).not.toMatch(/Supplements/);
+    expect(protein.querySelector(".sub")!.textContent).toBe("0 / min 2");
+    // On the way, a unique name: no list name either.
+    const way = document.querySelector(`[data-order="${orderId}"]`) as HTMLElement;
+    expect(way.textContent).toMatch(/Wipes/);
+    expect(way.textContent).not.toMatch(/Baby/);
+  });
+
+  it("a name in two lists shows its list name on those rows only, never with a list filter or grouped by list (APLANE-85)", async () => {
+    const milk2 = uid();
+    const protein2 = uid();
+    const bread2 = uid();
+    const items = [
+      ...catalog(),
+      // The same names in another list: "milk " differs only by case and spacing, as the server compares names.
+      { state: state(milk2, "on_demand", { needed: true }), data: { name: "milk ", list: BABY, category: "Dairy" } },
+      {
+        state: state(protein2, "units", { quantity: 0, min_quantity: 1 }),
+        data: { name: "Protein", list: BABY, buy_online: true },
+      },
+      { state: state(bread2, "pinned", { needed: true }), data: { name: "Bread", list: BABY, category: "Bakery" } },
+    ];
+    const orderId = newUuid();
+    await boot(items, "#/", undefined, (a) =>
+      a.server.apply(
+        [{ v: 1, client_op_id: newUuid(), queue_id: null, target: bread2, op: "mark_ordered", args: { order_id: orderId, quantity: 1 } }],
+        BO.id
+      )
+    );
+    const rowOf = (item: string) => document.querySelector(`[data-item="${item}"]`) as HTMLElement;
+    expect(rowOf(MILK).textContent).toMatch(/Groceries/);
+    expect(rowOf(milk2).textContent).toMatch(/Baby/);
+    expect(rowOf(PROTEIN).querySelector(".sub")!.textContent).toBe("Supplements · 0 / min 2");
+    expect(rowOf(protein2).querySelector(".sub")!.textContent).toBe("Baby · 0 / min 1");
+    // Bread (Groceries) is to buy, its namesake in Baby is on the way: both rows are labelled.
+    const bread = rowOf(BREAD);
+    expect(bread.textContent).toMatch(/Groceries/);
+    expect(within(bread).getByRole("img", { name: "Pinned" })).toBeTruthy();
+    expect((document.querySelector(`[data-order="${orderId}"]`) as HTMLElement).textContent).toMatch(/Baby/);
+    // Unique names stay bare.
+    expect(rowOf(DETERGENT).textContent).not.toMatch(/Groceries/);
+    expect(rowOf(WIPES).textContent).not.toMatch(/Baby/);
+
+    // A list filter names the list already.
+    fireEvent.change(screen.getByRole("combobox", { name: "List" }), { target: { value: GROCERIES } });
+    await settle();
+    expect(rowOf(MILK).textContent).not.toMatch(/Groceries/);
+    fireEvent.change(screen.getByRole("combobox", { name: "List" }), { target: { value: "" } });
+    await settle();
+    expect(rowOf(MILK).textContent).toMatch(/Groceries/);
+    // So does a header per list.
+    fireEvent.change(screen.getByRole("combobox", { name: /Group/ }), { target: { value: "list" } });
+    await settle();
+    expect(rowOf(MILK).textContent).not.toMatch(/Groceries/);
+    expect(rowOf(milk2).textContent).not.toMatch(/Baby/);
+  });
+
+  it("grouped by list, On the way (one flat section) still labels a name ordered from two lists (APLANE-85)", async () => {
+    const bread2 = uid();
+    const milk2 = uid();
+    const items = [
+      ...catalog(),
+      { state: state(bread2, "pinned", { needed: true }), data: { name: "Bread", list: BABY, category: "Bakery" } },
+      { state: state(milk2, "on_demand", { needed: true }), data: { name: "Milk", list: BABY, category: "Dairy" } },
+    ];
+    const ids = [newUuid(), newUuid()];
+    await boot(items, "#/", undefined, (a) =>
+      a.server.apply(
+        [BREAD, bread2].map((target, i) => ({
+          v: 1,
+          client_op_id: newUuid(),
+          queue_id: null,
+          target,
+          op: "mark_ordered",
+          args: { order_id: ids[i], quantity: 1 },
+        })),
+        BO.id
+      )
+    );
+    fireEvent.change(screen.getByRole("combobox", { name: /Group/ }), { target: { value: "list" } });
+    await settle();
+    const order = (id: string) => (document.querySelector(`[data-order="${id}"]`) as HTMLElement).textContent;
+    expect(order(ids[0]!)).toMatch(/Groceries/);
+    expect(order(ids[1]!)).toMatch(/Baby/);
+    // The to-buy rows sit under their list's header: no label, even for the repeated "Milk".
+    const rowOf = (item: string) => document.querySelector(`[data-item="${item}"]`) as HTMLElement;
+    expect(rowOf(MILK).textContent).not.toMatch(/Groceries/);
+    expect(rowOf(milk2).textContent).not.toMatch(/Baby/);
+  });
+
+  it("names compare as the server's normalise_item_name: case, spacing, NFKC and ß→ss (APLANE-85)", () => {
+    expect(nameKey("Straße")).toBe(nameKey("STRASSE"));
+    expect(nameKey("  Milk   oat ")).toBe(nameKey("milk oat"));
+    expect(nameKey("ﬁsh")).toBe(nameKey("fish")); // NFKC: the ligature is two letters
+    expect(nameKey("Milk")).not.toBe(nameKey("Milks"));
   });
 });
 

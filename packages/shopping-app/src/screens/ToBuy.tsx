@@ -18,6 +18,46 @@ export function groupLabel(t: (k: Key) => string, grouping: Grouping, label: str
   return label;
 }
 
+/** Approximates the server's normalise_item_name (NFKC, runs of spaces folded, casefold()): toUpperCase().toLowerCase()
+ * is locale-independent and maps ß→ss as casefold does; it is not casefold for every script. */
+export const nameKey = (name: string) =>
+  name.normalize("NFKC").split(/\s+/).filter(Boolean).join(" ").toUpperCase().toLowerCase();
+
+type Labelled = { toBuy: Set<string>; onTheWay: Set<string> };
+
+/** Ids of rows whose name repeats in another list among the given rows. */
+function repeated(rows: (Row | null | undefined)[]): Set<string> {
+  const keyed: [Row, string][] = [];
+  const lists = new Map<string, Set<string>>();
+  for (const r of rows) {
+    if (!r) continue;
+    const k = nameKey(r.data.name);
+    keyed.push([r, k]);
+    const set = lists.get(k);
+    if (set) set.add(r.data.list.id);
+    else lists.set(k, new Set([r.data.list.id]));
+  }
+  const out = new Set<string>();
+  for (const [r, k] of keyed) if (lists.get(k)!.size > 1) out.add(r.id);
+  return out;
+}
+
+/** APLANE-85: rows carry no list name, except where it is the only way to tell rows apart — a name that appears in
+ * more than one list among the rows shown (the three Suplements lists hold identical names). Never with a list
+ * filter (it names the list). Grouped by list, the to-buy rows sit under their list's header, but "On the way" is
+ * one flat section whatever the grouping, so its rows are still labelled among themselves. */
+export function listLabelled(
+  toBuy: Row[],
+  onTheWay: (Row | null | undefined)[],
+  filtered: boolean,
+  grouping: Grouping
+): Labelled {
+  if (filtered) return { toBuy: new Set(), onTheWay: new Set() };
+  if (grouping === "list") return { toBuy: new Set(), onTheWay: repeated(onTheWay) };
+  const both = repeated([...toBuy, ...onTheWay]);
+  return { toBuy: both, onTheWay: both };
+}
+
 /** The quantity a tick buys: what the list asks for; a pinned, needed or level item buys one. */
 export function tickArgs(row: Row): Record<string, unknown> {
   return row.state.mode === "units" ? { quantity: row.quantity } : {};
@@ -37,6 +77,10 @@ export function ToBuy({ s }: { s: AppState }) {
   const groups = group(rows, grouping, s.preferences.category_order);
   const done = filter ? b.done.filter((r) => r.data.list.id === filter) : b.done;
   const onTheWay = filter ? b.onTheWay.filter((o) => o.row?.data.list.id === filter) : b.onTheWay;
+  const labelled = useMemo(
+    () => listLabelled(rows, onTheWay.map((o) => o.row), !!filter, grouping),
+    [rows, onTheWay, filter, grouping]
+  );
 
   return (
     <div className="screen">
@@ -87,12 +131,21 @@ export function ToBuy({ s }: { s: AppState }) {
                       {row.data.name}
                       {row.quantity > 1 ? <span className="muted"> ×{row.quantity}</span> : null}
                     </a>
-                    <span className="sub block">
-                      {row.data.list.name}
-                      {row.state.mode === "units"
-                        ? ` · ${t("badge_below", { have: Math.max(row.state.quantity ?? 0, 0), min: row.state.min_quantity ?? 0 })}`
-                        : ""}
-                    </span>
+                    {row.state.mode === "units" || labelled.toBuy.has(row.id) ? (
+                      <span className="sub block">
+                        {[
+                          labelled.toBuy.has(row.id) ? row.data.list.name : null,
+                          row.state.mode === "units"
+                            ? t("badge_below", {
+                                have: Math.max(row.state.quantity ?? 0, 0),
+                                min: row.state.min_quantity ?? 0,
+                              })
+                            : null,
+                        ]
+                          .filter(Boolean)
+                          .join(" · ")}
+                      </span>
+                    ) : null}
                   </div>
                   <button
                     type="button"
@@ -104,7 +157,7 @@ export function ToBuy({ s }: { s: AppState }) {
                   </button>
                 </div>
               ) : (
-                <ToBuyRow key={row.id} row={row} />
+                <ToBuyRow key={row.id} row={row} listName={labelled.toBuy.has(row.id)} />
               )
             )}
           </section>
@@ -124,7 +177,9 @@ export function ToBuy({ s }: { s: AppState }) {
                       <span className="muted"> ×{order.quantity}</span>
                     </span>
                     <span className="sub block">
-                      {[row?.data.list.name, order.reference].filter(Boolean).map((part) => `${part} · `)}
+                      {[row && labelled.onTheWay.has(row.id) ? row.data.list.name : null, order.reference]
+                        .filter(Boolean)
+                        .map((part) => `${part} · `)}
                       <Rich k="ordered_ago" vars={{ when: <Ago at={order.ordered_at} /> }} />
                       {order.expected_on ? ` · ${t("expected", { date: shortDate(locale, order.expected_on) })}` : ""}
                     </span>
@@ -175,10 +230,18 @@ export function ToBuy({ s }: { s: AppState }) {
   );
 }
 
-function ToBuyRow({ row }: { row: Row }) {
+function ToBuyRow({ row, listName }: { row: Row; listName: boolean }) {
   const { c, t } = useCtx();
   const item = row.data.name;
-  const hint = row.state.mode === "pinned" ? t("badge_pinned") : null;
+  // APLANE-85 (Diego 2026-11-30): no "Pinned" word, and the list name only where the name repeats across lists
+  // (listLabelled) — they squeezed the item name to 4–5 lines on the phone. A pinned row keeps the icon alone,
+  // named for screen readers and tests.
+  const pinned = row.state.mode === "pinned";
+  const pin = pinned ? (
+    <span role="img" aria-label={t("badge_pinned")} title={t("badge_pinned")}>
+      {Icon.pin(true, 13)}
+    </span>
+  ) : null;
   return (
     <label className="row" data-item={row.id}>
       <input
@@ -192,15 +255,14 @@ function ToBuyRow({ row }: { row: Row }) {
         {item}
         {row.quantity > 1 ? <span className="muted"> ×{row.quantity}</span> : null}
       </span>
-      <span className="sub inline">
-        {row.data.list.name}
-        {hint ? (
-          <>
-            {" "}
-            {Icon.pin(true, 13)} {hint}
-          </>
-        ) : null}
-      </span>
+      {listName ? (
+        <span className="sub inline">
+          {row.data.list.name}
+          {pin}
+        </span>
+      ) : pinned ? (
+        <span className="sub inline icon-only">{pin}</span>
+      ) : null}
       <StateBadge state={row.state} />
     </label>
   );
