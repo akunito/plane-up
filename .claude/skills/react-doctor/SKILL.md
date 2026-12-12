@@ -2,6 +2,8 @@
 name: react-doctor
 description: Use when finishing a feature, fixing a bug, before committing React code, or when the user types `/doctor`, asks to scan, triage, or clean up React diagnostics. Covers lint, accessibility, bundle size, architecture. Includes a regression check and a full local-triage workflow that fetches the canonical playbook.
 version: "1.1.0"
+# fork: runs `npx react-doctor@latest` on the host (no host toolchains here); by name only
+disable-model-invocation: true
 ---
 
 # React Doctor

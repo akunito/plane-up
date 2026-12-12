@@ -102,6 +102,8 @@ dev-editor
 storybook-static
 
 CLAUDE.md
+# fork: our root CLAUDE.md is versioned (upstream ignores everyone's)
+!/CLAUDE.md
 
 build/
 .react-router/
@@ -111,6 +113,8 @@ build/
 temp/
 scripts/
 !packages/i18n/scripts/
+# fork: scripts/gate (pre-push gate)
+!/scripts/
 
 # i18n auto-generated types (regenerated on every build)
 packages/i18n/src/types/keys.generated.ts

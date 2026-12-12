@@ -2,6 +2,8 @@
 name: create-pull-request
 description: Use when creating a pull request for the current branch — gathers branch context, generates a PR description following the repo's pull_request_template.md, and creates the PR with a Plane work item ID prefix in the title.
 user_invocable: true
+# fork: defaults the PR base to upstream's `preview`; ours is akunito/mobile-v1.4.1. By name only
+disable-model-invocation: true
 ---
 
 # Create PR
