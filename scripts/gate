@@ -3,6 +3,8 @@
 # apps/web's vitest needs the VPS runner (no jsdom locally), so build/typecheck/tests run in --full on the VPS.
 #   scripts/gate               fast tier: commits not on trunk yet + the working tree (untracked files included)
 #   scripts/gate --pre-push    run by .husky/pre-push; reads git's "<lref> <lsha> <rref> <rsha>" lines on stdin
+#   scripts/gate --pre-push-for BRANCH [sha]   the same check by hand, for a push of sha (HEAD) to origin/BRANCH;
+#                              linked worktrees run NO hook (core.hooksPath=.husky/_ is relative), so run it there
 #   scripts/gate --selftest    proves each check fails on bad input; also runs first in every other mode
 #   scripts/gate --full [ref]  fast tier, then plane-deploy's stage 1 (L1 unit, L2 pytest, L0 build) on the VPS
 #                              runner for a ref already on origin (the runner fetches from GitHub)
@@ -11,16 +13,20 @@ set -euo pipefail
 # repo with -C, and the selftest builds a fixture repo: with those set, its init/add/commit would hit the REAL one.
 # shellcheck disable=SC2046
 unset $(git rev-parse --local-env-vars)
+unset SELFTEST_NO_G4  # only ever set per call inside the selftest; inherited, it would switch G4 off
 
 TRUNK=akunito/mobile-v1.4.1
 # G1 mirrors plane-deploy's rule 0 (dotfiles system/app/plane-tests/remote/deploy.sh). plane-deploy keeps its own
 # copy on purpose: the rule must not be defined by the commits it judges. G3 fails when the two drift.
 CODE_RE='^(apps/web/(core|app|ce|helpers|lib|styles)/|apps/web/vite\.shopping[^/]*\.ts$|apps/web/package\.json$|apps/api/plane/|packages/)'
 TEST_RE='^(apps/web/tests/|apps/api/plane/tests/|apps/live/tests/|packages/[^/]+/tests/)'
-IDLE_HELPER=apps/web/core/lib/idle-task.ts
+# Files allowed to touch requestIdleCallback directly: the feature-tested helpers. Outside apps/web there is none
+# yet; a new one goes here.
+IDLE_HELPERS=(apps/web/core/lib/idle-task.ts)
 PLANE_TESTS=${PLANE_TESTS_DIR:-$HOME/.dotfiles/system/app/plane-tests}
 ZERO=0000000000000000000000000000000000000000
-HOOK_LINE='scripts/gate --pre-push "$@"'
+# A checkout of a commit that predates the gate must still push (no exit 127); G4 refuses a trunk push without it.
+HOOK_LINE='[ ! -f scripts/gate ] || scripts/gate --pre-push "$@"'
 
 die() { echo "gate: $*" >&2; exit 2; }
 
@@ -38,7 +44,9 @@ g1_offenders() {
   done
 }
 
-# G2: direct requestIdleCallback / cancelIdleCallback outside the helper. Empty rev = working tree + untracked.
+# G2: direct requestIdleCallback / cancelIdleCallback outside IDLE_HELPERS. Empty rev = working tree + untracked.
+# A tripwire, not a parser: the bare word `IdleCallback` also catches "request" + "IdleCallback" and
+# `request${x}IdleCallback`; \u escapes and computed names still pass (L0-03 scans the apps/web bundle for those).
 # oxlint cannot carry this ban: 1.51.0 (our pin) has no no-restricted-properties and IGNORES unknown rule names
 # without a word, and its no-restricted-globals misses window./globalThis./self. — the APLANE-1 shape (measured
 # 2026-12-12 in node:22-slim, `npx oxlint@1.51.0 --rules`).
@@ -46,10 +54,13 @@ g2_hits() {
   local repo=$1 rev=${2:-} out rc=0
   local args=(grep -nwE)
   [ -z "$rev" ] && args+=(--untracked)
-  args+=(-e 'requestIdleCallback|cancelIdleCallback')
+  args+=(-e 'requestIdleCallback|cancelIdleCallback|IdleCallback')
   [ -n "$rev" ] && args+=("$rev")
+  local h ex=()
+  for h in "${IDLE_HELPERS[@]}"; do ex+=(":(exclude)$h"); done
   out=$(git -C "$repo" "${args[@]}" -- '*.ts' '*.tsx' '*.js' '*.jsx' '*.mjs' '*.cjs' '*.mts' '*.cts' \
-    ":(exclude)$IDLE_HELPER" ':(exclude,glob)**/tests/**' ':(exclude,glob)**/*.test.*' ':(exclude,glob)**/*.spec.*') || rc=$?
+    '*.html' '*.mdx' '*.vue' '*.svelte' \
+    "${ex[@]}" ':(exclude,glob)**/tests/**' ':(exclude,glob)**/*.test.*' ':(exclude,glob)**/*.spec.*') || rc=$?
   # git grep: 1 = no match; anything above is git failing, which must not read as a clean tree.
   [ "$rc" -le 1 ] || return 2
   [ -z "$out" ] || printf '%s\n' "$out"
@@ -69,7 +80,7 @@ g3_drift() {
 }
 
 G1_FIX="fix: put the tests in the SAME commit (amend / rebase --autosquash before it reaches trunk) — plane-deploy refuses these at rule 0"
-G2_FIX="fix: in apps/web use requestIdle/cancelIdle/runIdleTask from @/lib/idle-task; elsewhere guard with typeof globalThis.requestIdleCallback === \"function\" (APLANE-1: WebKit has none, Work Items crashed on every iOS browser)"
+G2_FIX="fix: in apps/web use requestIdle/cancelIdle/runIdleTask from @/lib/idle-task; outside apps/web there is no shared helper yet: write one (feature-test typeof globalThis.requestIdleCallback === \"function\", setTimeout fallback) and add its path to IDLE_HELPERS in scripts/gate (APLANE-1: WebKit has none, Work Items crashed on every iOS browser)"
 
 check_g1() {  # $1 = repo, $2 = fail|warn, $3 = label, rest = rev-list range
   local repo=$1 mode=$2 label=$3 out
@@ -96,7 +107,8 @@ check_g3() {
   d=$(g3_drift "$f")
   if [ -z "$d" ]; then echo "PASS G3-rule0-mirror in sync with deploy.sh"; return 0; fi
   echo "FAIL G3-rule0-mirror scripts/gate no longer mirrors plane-deploy's rule 0"; printf '%s\n' "$d"
-  echo "  fix: copy deploy.sh's patterns into CODE_RE / TEST_RE here (deploy.sh is the authority)"; return 1
+  echo "  fix: copy deploy.sh's patterns into CODE_RE / TEST_RE here (deploy.sh is the authority) — unless this machine's"
+  echo "  dotfiles is the stale side: git -C ~/.dotfiles pull, then re-run"; return 1
 }
 
 # G4: the pushed tree's own gate still works, so a commit cannot weaken the gate on its way to trunk. The hook is
@@ -117,7 +129,11 @@ check_g4() {  # $1 = repo, $2 = sha, $3 = fail|warn, $4 = label
   fi
   tmp=$(mktemp -d)
   git -C "$repo" show "$sha:scripts/gate" >"$tmp/gate"
-  out=$(GATE_NESTED=1 bash "$tmp/gate" --intact 2>&1) || rc=$?
+  # On a branch the pushed gate's mirror (G3) is not judged: after a rule-0 change every older branch would be
+  # refused until rebased. Its selftest still runs (it brings its own deploy.sh fixture).
+  local ptd=$PLANE_TESTS
+  [ "$mode" = warn ] && ptd=/nonexistent
+  out=$(GATE_NESTED=1 PLANE_TESTS_DIR=$ptd bash "$tmp/gate" --intact 2>&1) || rc=$?
   rm -rf "$tmp"
   if [ "$rc" = 0 ]; then echo "PASS G4-gate-intact $label"; return 0; fi
   echo "FAIL G4-gate-intact $label: the pushed scripts/gate fails its own selftest or no longer mirrors deploy.sh"
@@ -174,6 +190,7 @@ selftest() (
   }
   mkdir -p "$t/pt/remote"; deploy_fixture "$t/pt/remote/deploy.sh" "$CODE_RE" "$TEST_RE"
   export PLANE_TESTS_DIR=$t/pt
+  PLANE_TESTS=$t/pt  # read at startup from the real env; nested trunk cases must mirror the fixture, not ~/.dotfiles
   git init -q "$t"; g config user.email gate@selftest.invalid; g config user.name gate-selftest
   mk README.md base; mk .husky/pre-push "$HOOK_LINE"; mkdir -p "$t/scripts"; cp "$SELF" "$t/scripts/gate"
   ci base; base=$(g rev-parse HEAD)
@@ -199,14 +216,20 @@ selftest() (
   if [ -z "${GATE_NESTED:-}" ]; then
     mk .husky/pre-push "$HOOK_LINE || true"; ci "hook weakened"
     expect G4-gate-intact "weakened hook" "$clean" "$(g rev-parse HEAD)" feature
-    # an extra arm: the pushed copy's own selftest stays green, so only its mirror check (G3) can refuse it
-    mk .husky/pre-push "$HOOK_LINE"; sed -i 's#|packages/)'"'"'$#|packages/|apps/zz/)'"'"'#' "$t/scripts/gate"; ci "gate stops mirroring deploy.sh"
-    grep -q "^CODE_RE=.*|apps/zz/)'\$" "$t/scripts/gate" || { echo "SELFTEST G4: the mirror mutation did not apply"; rc=1; }
-    expect G4-gate-intact "pushed gate drifted from deploy.sh" "$clean" "$(g rev-parse HEAD)" feature "| FAIL G3-rule0-mirror"
+    # an extra arm, anchored at the START of CODE_RE so a new arm appended to deploy.sh's pattern cannot break the
+    # mutation: the pushed copy's own selftest stays green, so only its mirror check (G3) can refuse it
+    mk .husky/pre-push "$HOOK_LINE"; sed -i "s#^CODE_RE='^(apps/web/(core|#CODE_RE='^(apps/web/(core|zz|#" "$t/scripts/gate"; ci "gate stops mirroring deploy.sh"
+    grep -q "^CODE_RE='^(apps/web/(core|zz|" "$t/scripts/gate" \
+      || { echo "SELFTEST G4: the mirror mutation no longer applies to CODE_RE — pick a new one"; rc=1; }
+    expect G4-gate-intact "pushed gate drifted from deploy.sh, to trunk" "$clean" "$(g rev-parse HEAD)" "$TRUNK" "| FAIL G3-rule0-mirror"
+    expect PASS "pushed gate drifted from deploy.sh, to a branch (not judged)" "$clean" "$(g rev-parse HEAD)" feature
     cp "$SELF" "$t/scripts/gate"; sed -i 's#mode=warn; \[ "\$rref" = "refs/heads/\$TRUNK" \] && mode=fail#mode=warn#' "$t/scripts/gate"
     ci "gate never refuses trunk"
     grep -q '^    mode=warn$' "$t/scripts/gate" || { echo "SELFTEST G4: the policy mutation did not apply"; rc=1; }
     expect G4-gate-intact "pushed gate whose selftest fails" "$clean" "$(g rev-parse HEAD)" feature "| SELFTEST code-only commit to trunk"
+    sed -i 's#\[ ! -f scripts/gate \] || ##' "$t/.husky/pre-push"; ci "hook loses its pre-gate guard"
+    expect G4-gate-intact "hook without the pre-gate guard" "$clean" "$(g rev-parse HEAD)" feature
+    mk .husky/pre-push "$HOOK_LINE"; ci "hook back"
     g rm -q scripts/gate; ci "gate deleted"
     expect G4-gate-intact "trunk push without scripts/gate" "$clean" "$(g rev-parse HEAD)" "$TRUNK"
     mkdir -p "$t/scripts"; cp "$SELF" "$t/scripts/gate"; ci "gate restored"
@@ -215,15 +238,23 @@ selftest() (
 
   mk apps/web/core/bad.ts 'export const x = () => window.requestIdleCallback(() => {});'
   mk packages/ui/src/bad2.tsx 'export const y = () => cancelIdleCallback(1);'
-  mk "$IDLE_HELPER" 'export const r = (cb) => globalThis.requestIdleCallback(cb);'
+  mk "${IDLE_HELPERS[0]}" 'export const r = (cb) => globalThis.requestIdleCallback(cb);'
+  mk packages/ui/src/idle-guard.ts 'export const g = typeof globalThis.requestIdleCallback === "function";'
+  mk packages/ui/src/split.ts 'export const s = (window as any)["request" + "IdleCallback"];'
+  mk apps/space/app/view.html '<script>requestIdleCallback(() => {})</script>'
   mk apps/web/tests/unit/idle.test.ts 'globalThis.requestIdleCallback = undefined;'
   mk apps/web/tests/e2e/helpers/stub-idle.ts 'globalThis.requestIdleCallback = undefined;'
   mk packages/foo/src/idle.spec.ts 'requestIdleCallback(() => {});'
   mk docs/idle.md 'requestIdleCallback(() => {})'
-  mk apps/web/core/ok.ts 'const myrequestIdleCallbackish = 1;'
+  mk apps/web/core/ok.ts 'const myrequestIdleCallbackish = 1; installIdleCallbackPolyfill();'
   got=$(g2_hits "$t" "" | cut -d: -f1 | sort | tr '\n' '|')
-  want='apps/web/core/bad.ts|packages/ui/src/bad2.tsx|'
+  want='apps/space/app/view.html|apps/web/core/bad.ts|packages/ui/src/bad2.tsx|packages/ui/src/idle-guard.ts|packages/ui/src/split.ts|'
   [ "$got" = "$want" ] || { echo "SELFTEST G2 untracked want [$want] got [$got]"; rc=1; }
+  # a guarded helper outside apps/web passes once listed, and only then
+  got=$(IDLE_HELPERS+=(packages/ui/src/idle-guard.ts); g2_hits "$t" "" | cut -d: -f1 | sort | tr '\n' '|')
+  want='apps/space/app/view.html|apps/web/core/bad.ts|packages/ui/src/bad2.tsx|packages/ui/src/split.ts|'
+  [ "$got" = "$want" ] || { echo "SELFTEST G2 listed helper want [$want] got [$got]"; rc=1; }
+  rm "$t/packages/ui/src/idle-guard.ts" "$t/packages/ui/src/split.ts" "$t/apps/space/app/view.html"
   before=$(g rev-parse HEAD); ci "idle fixtures"
   got=$(g2_hits "$t" HEAD | cut -d: -f1,2 | sort | tr '\n' '|')
   want='HEAD:apps/web/core/bad.ts|HEAD:packages/ui/src/bad2.tsx|'
@@ -256,11 +287,18 @@ selftest >/dev/null || { selftest || true; echo "FAIL gate selftest — the chec
 case "${1:-}" in
   --selftest) echo "PASS gate selftest (G1 offenders + trunk/branch policy, G2 worktree/tree/clean-tree push, G3 drift, G4 hook + pushed gate)"; exit 0 ;;
   --intact) check_g3; exit ;;  # what G4 runs on a pushed copy of this file (the selftest already ran above)
-  --pre-push|""|--full) ;;
+  --pre-push|--pre-push-for|""|--full) ;;
   *) sed -n '2,9p' "$0"; exit 2 ;;
 esac
 
 top=$(dirname "$(dirname "$SELF")")
+if [ "${1:-}" = --pre-push-for ]; then
+  b=${2:?usage: scripts/gate --pre-push-for BRANCH [sha]}
+  lsha=$(git -C "$top" rev-parse --verify "${3:-HEAD}^{commit}")
+  rsha=$(git -C "$top" rev-parse -q --verify "origin/$b^{commit}" || echo "$ZERO")
+  rc=0; printf 'refs/heads/x %s refs/heads/%s %s\n' "$lsha" "$b" "$rsha" | pre_push "$top" || rc=1; check_g3 || rc=1
+  [ $rc = 0 ] && echo "gate: OK to push ${lsha:0:10} to $b" || echo "gate: do NOT push ${lsha:0:10} to $b"; exit $rc
+fi
 if [ "${1:-}" = --pre-push ]; then
   rc=0; pre_push "$top" || rc=1; check_g3 || rc=1
   [ $rc = 0 ] || echo "gate: push refused (bypass only deliberately: git push --no-verify)"; exit $rc
@@ -269,15 +307,22 @@ fi
 git -C "$top" rev-parse -q --verify "origin/$TRUNK" >/dev/null || die "no origin/$TRUNK — git fetch origin"
 hooks=$(git -C "$top" config core.hooksPath || true)
 case "$hooks" in /*) ;; "") hooks=$(git -C "$top" rev-parse --git-path hooks) ;; *) hooks=$top/$hooks ;; esac
-[ -x "$hooks/pre-push" ] && [ -f "$hooks/h" ] || echo "WARN pre-push hook not wired here: cp -r \"\$(git rev-parse --git-common-dir)/../.husky/_\" .husky/"
+[ -x "$hooks/pre-push" ] && [ -f "$hooks/h" ] || echo "WARN pushes from here are UNGUARDED (no hook in this worktree): run scripts/gate --pre-push-for BRANCH before each push"
 rc=0
-check_g1 "$top" fail "origin/$TRUNK..HEAD" "origin/$TRUNK..HEAD" || rc=1
-check_g2 "$top" "" "working tree" || rc=1
-check_g3 || rc=1
-[ "${1:-}" = --full ] || exit $rc
-[ $rc = 0 ] || die "fast tier is red — fix it before spending the VPS runner"
+if [ "${1:-}" = --full ]; then
+  # Judge the commit being tested, not HEAD or the working tree; branch policy, as at pre-push.
+  sha=$(git -C "$top" rev-parse --verify "${2:-HEAD}^{commit}")
+  check_g1 "$top" warn "origin/$TRUNK..${sha:0:10}" "origin/$TRUNK..$sha" || rc=1
+  check_g2 "$top" "$sha" "${sha:0:10}" || rc=1
+  check_g3 || rc=1
+  [ $rc = 0 ] || die "fast tier is red for ${sha:0:10} — fix it before spending the VPS runner"
+else
+  check_g1 "$top" fail "origin/$TRUNK..HEAD" "origin/$TRUNK..HEAD" || rc=1
+  check_g2 "$top" "" "working tree" || rc=1
+  check_g3 || rc=1
+  exit $rc
+fi
 
-sha=$(git -C "$top" rev-parse --verify "${2:-HEAD}^{commit}")
 git -C "$top" fetch -q origin
 git -C "$top" branch -r --contains "$sha" | grep -c '^ *origin/' >/dev/null || die "${sha:0:10} is on no origin branch — push it first"
 [ -x "$PLANE_TESTS/run.sh" ] || die "no $PLANE_TESTS/run.sh (set PLANE_TESTS_DIR)"
