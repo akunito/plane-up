@@ -44,13 +44,12 @@ def drop_work_item_favorites(issue_ids, project_id, *, cascade=True):
     delete and DOES cascade to the children for real. Do not read the rule above as "queryset ⇒
     cascade=False"; read the delete.
 
-    The sub-tree pins are dropped eagerly, while the cascade that justifies them is attempted
-    exactly ONCE, best-effort, and never retried: `soft_delete_related_objects` is a bare
-    `@shared_task` with no `autoretry_for`, its relation loop catches per relation and only prints,
-    and nothing reconciles afterwards. So if the broker is down, the worker dies, or one child's
-    save() raises, those children stay alive and listable with no pins — permanently, not just for
-    a while. Known and accepted: the alternative is the stale rows that made B-10 a race, and an
-    orphaned sub-item can simply be re-pinned.
+    The sub-tree pins are dropped eagerly, while the cascade that justifies them is best-effort:
+    `soft_delete_related_objects` logs what fails and retries it five times over about 15 minutes
+    (APLANE-50), and nothing reconciles afterwards. So if the broker is down, the worker dies, or
+    one child's save() still raises on the last retry, those children stay alive and listable with
+    no pins — permanently, not just for a while. Known and accepted: the alternative is the stale
+    rows that made B-10 a race, and an orphaned sub-item can simply be re-pinned.
 
     Both queries are project-scoped while the cascade is NOT (it walks `parent_issue` across
     projects), so a cross-project sub-item's pin would be missed, and so would a pin row whose own

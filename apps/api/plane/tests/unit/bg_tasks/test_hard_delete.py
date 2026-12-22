@@ -186,8 +186,8 @@ def test_a_purged_comment_keeps_its_activity_row_when_the_work_item_is_alive(arm
 
 
 def test_a_purged_project_takes_issues_whose_own_cascade_never_ran(armed, project):
-    """The soft cascade has no retry and swallows per-relation failures, so a soft-deleted project
-    can still own issues with `deleted_at` NULL, and the purge has to cope with that.
+    """The soft cascade can be lost with its worker or give up after its retries (APLANE-50), so a
+    soft-deleted project can still own issues with `deleted_at` NULL, and the purge has to cope with that.
 
     This test does NOT exercise the activity link clearing: `IssueActivity` extends
     `ProjectBaseModel`, whose `project` FK is CASCADE, so the project's own cascade removes those

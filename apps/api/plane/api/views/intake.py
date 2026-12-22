@@ -539,8 +539,8 @@ class IntakeIssueDetailAPIEndpoint(BaseAPIView):
             # Delete the issue also
             # `issue` comes from a .first() above and can be None: the work item is already
             # soft-deleted and only this intake row outlived it (celery's
-            # soft_delete_related_objects has no retry and only print()s a failed relation, so
-            # there is no logged error either). This used to fall through to None.delete() ->
+            # soft_delete_related_objects has not reached it yet, or was lost, or failed on it
+            # through all its retries, which it logs since APLANE-50). This used to fall through to None.delete() ->
             # AttributeError -> 500, leaving the orphan row undeletable until hard_delete reaped
             # the work item HARD_DELETE_AFTER_DAYS (60) later (APLANE-31); the permission check
             # above already treats None as possible.

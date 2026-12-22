@@ -8,9 +8,9 @@ Three `.first()` results were dereferenced unguarded:
 
 1. `IntakeIssueViewSet.destroy` / `IntakeIssueAPIEndpoint.delete` called `issue.delete()` on a work
    item that can be None. Reachable when an `IntakeIssue` row outlives its `Issue`: the soft delete
-   cascades through celery's `soft_delete_related_objects`, which has no retry, only `print()`s a
-   failed relation in its CASCADE branch (so there is no logged error to find afterwards), and dies
-   outright on a failure in its SET_NULL branch, before the intake relation is reached.
+   cascades through celery's `soft_delete_related_objects`, which may not have reached the row yet,
+   may be lost with its message or its worker, or may fail on the row through all its retries
+   (logged, since APLANE-50; before that it had no retry and only printed the failure).
 2. `IntakeViewSet.destroy` read `intake.is_default` on a missing intake — any project member with a
    stale, foreign or already-deleted intake id got a 500 instead of a 404.
 3. The external API's intake endpoints guard with `if intake is None and not project.intake_view`,

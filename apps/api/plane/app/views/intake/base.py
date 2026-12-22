@@ -632,15 +632,14 @@ class IntakeIssueViewSet(BaseViewSet):
                 )
             else:
                 # The work item is already soft-deleted and only this intake row outlived it. What
-                # should have taken it is celery's soft_delete_related_objects: no retry, its
-                # CASCADE branch only print()s a failed relation (so there is no logged error to
-                # find afterwards), and a failure in its SET_NULL branch kills the task before the
-                # intake relation is reached at all. This used to fall through to None.delete() ->
+                # should have taken it is celery's soft_delete_related_objects: it has not reached the
+                # row yet, or its message or worker was lost, or it failed on the row through all its
+                # retries (logged, since APLANE-50). This used to fall through to None.delete() ->
                 # AttributeError -> 500, so the orphan row stayed undeletable until hard_delete
                 # reaped the work item HARD_DELETE_AFTER_DAYS (60) later (APLANE-31).
                 # cascade=False deliberately: nothing is being deleted here, so nothing licenses
                 # dropping a sub-item's pin -- the children may well still be alive, that cascade
-                # being exactly what failed.
+                # being exactly what did not finish.
                 drop_work_item_favorites([pk], project_id, cascade=False)
 
         intake_issue.delete()

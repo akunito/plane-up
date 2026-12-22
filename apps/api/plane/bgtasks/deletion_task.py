@@ -4,19 +4,22 @@
 
 # Python imports
 import logging
+from collections import Counter
 from typing import NamedTuple
 
 # Django imports
 from django.utils import timezone
 from django.apps import apps
 from django.conf import settings
-from django.db import models, router, transaction
+from django.db import Error as DatabaseLayerError
+from django.db import connections, models, router, transaction
 from django.db.models.deletion import Collector
 from django.db.models.fields.related import OneToOneRel
 
 
 # Third party imports
 from celery import shared_task
+from celery.exceptions import Reject
 
 # Module imports
 from plane.utils.exception_logger import log_exception
@@ -60,114 +63,264 @@ def _queue_deleted_webhook(webhook_activity, issue, actor_id):
     )
 
 
-@shared_task
-def soft_delete_related_objects(app_label, model_name, instance_pk, using=None, actor_id=None):
+# 30 s, 1, 2, 4 and 8 min: a failing row or an unreachable Postgres has about 15 min to recover.
+# Only failures the task itself sees are covered: with RabbitMQ down the retry message cannot be
+# published, and a worker killed mid-walk asks for no retry. Far shorter than webhook_send_task's
+# 10 min base because until the retry lands the user sees live sub-items of an item they deleted.
+_CASCADE_MAX_RETRIES = 5
+_CASCADE_RETRY_BASE_SECONDS = 30
+
+# How many failed nodes the task's own exception names; `_CascadeRun.fail` logs each in full
+# when it is first seen and on the last attempt.
+_CASCADE_ERROR_SAMPLE = 5
+
+
+class SoftDeleteCascadeError(Exception):
+    """Part of a soft-delete cascade failed, so rows are still alive under a deleted parent."""
+
+
+class _CascadeRun:
+    """State of one task run, shared by the whole recursion.
+
+    `failed` holds the (app_label, model_name, pk) nodes to walk again, as an ordered set. The
+    retry needs the nodes and not just the root: a row the first run already soft-deleted is
+    skipped by the walk from the root, and its subtree with it, so a failure below the first level
+    would never be reached again (APLANE-50, reproduced in test_soft_delete_cascade_retry.py).
+    Each node maps to what failed on the node itself, as opposed to on one of its rows.
+
+    `previous` is the same mapping from the attempt before. Another failure of a node or row it
+    already holds is only counted in `repeated`, by exception type and even if the error differs
+    from the one logged before, except on the last attempt: 3000 rows that always fail wrote 18,001 full
+    entries over the six attempts (measured). A node or row that first fails on a middle attempt is
+    still logged in full there, because the next attempt may succeed and nobody would have seen it.
     """
-    Soft delete related objects for a given model instance
+
+    __slots__ = ("actor_id", "failed", "previous", "is_last", "repeated")
+
+    def __init__(self, actor_id, previous=None, is_last=False):
+        self.actor_id = actor_id
+        self.failed = {}
+        self.previous = previous or {}
+        self.is_last = is_last
+        self.repeated = Counter()
+
+    def fail(self, node, what, error, row=None):
+        """Record a node to revisit and log why. `row` is the row of `node` that failed, when it
+        was one row and not the node itself. Call it from the `except` block: log_exception takes
+        the traceback from the exception being handled."""
+        failed_on_node = self.failed.setdefault(node, [])
+        if row is None:
+            if what not in failed_on_node:
+                failed_on_node.append(what)
+            is_repeat = what in self.previous.get(node, ())
+        else:
+            # The row too: if the connection died during the COMMIT the row may be deleted although
+            # save() raised, and then the walk from its parent skips it and its subtree. Such a
+            # row's own webhook is not sent: nothing tells it from one somebody else deleted.
+            self.failed.setdefault(row, [])
+            is_repeat = row in self.previous
+            what = f"{what}, row {row[0]}.{row[1]} {row[2]}"
+        if is_repeat and not self.is_last:
+            self.repeated[type(error).__name__] += 1
+            return
+        app_label, model_name, pk = node
+        log_exception(
+            SoftDeleteCascadeError(
+                f"Soft-delete cascade failed on {app_label}.{model_name} {pk}, {what}: {type(error).__name__}: {error}"
+            )
+        )
+
+
+def _node(instance):
+    return (instance._meta.app_label, instance._meta.model_name, str(instance.pk))
+
+
+def _connection_lost(model_class, error):
+    """True when `error` left the connection unable to run the next query.
+
+    Outside a transaction the dead connection is closed, so the next query opens a new one:
+    celery's own reset (fixups/django.py) runs only between tasks, and without this every relation
+    after the break would fail too. Inside an atomic block nothing can be reopened.
     """
-    # Get the model class using app registry
+    if not isinstance(error, DatabaseLayerError):
+        return False
+    connection = connections[router.db_for_write(model_class)]
+    if connection.in_atomic_block:
+        return connection.needs_rollback or not connection.is_usable()
+    if connection.is_usable():
+        return False
+    connection.close()
+    return True
+
+
+def _cascade_row(run, related_obj):
+    """Soft-delete one live row, announce it if it is a work item, then walk its own relations."""
+    related_obj.deleted_at = timezone.now()
+    related_obj.save()
+    if related_obj._meta.label == "db.Issue":
+        _announce_cascaded_issue_delete(related_obj, run.actor_id)
+    _cascade_node(run, _node(related_obj))
+
+
+def _cascade_relation(run, instance, relation, related_name):
+    # Inside the caller's try: on a one-to-one this is a query, not an attribute lookup.
+    if not hasattr(instance, related_name):
+        return
+
+    on_delete_name = relation.on_delete.__name__ if hasattr(relation.on_delete, "__name__") else ""
+
+    if on_delete_name == "DO_NOTHING":
+        return
+
+    if on_delete_name == "SET_NULL":
+        if isinstance(relation, OneToOneRel):
+            related_obj = getattr(instance, related_name, None)
+            if related_obj and isinstance(related_obj, models.Model):
+                setattr(related_obj, relation.remote_field.name, None)
+                related_obj.save(update_fields=[relation.remote_field.name])
+        else:
+            getattr(instance, related_name).all().update(**{relation.remote_field.name: None})
+        return
+
+    # CASCADE and every other delete behaviour
+    if relation.one_to_one:
+        related_obj = getattr(instance, related_name, None)
+        rows = [related_obj] if related_obj else []
+    else:
+        rows = getattr(instance, related_name)(manager="objects").all()
+
+    for related_obj in rows:
+        if not hasattr(related_obj, "deleted_at"):
+            continue
+        # Per row, so one row that cannot be saved does not keep its later siblings alive.
+        try:
+            if not relation.one_to_one:
+                # The queryset was read once, before the loop; a recursion earlier in it may
+                # already have deleted this row through another path (a parent newer than its
+                # sub-item, walked first under ordering -created_at; Issue.state and Issue.project
+                # both CASCADE). Re-read, or the row is saved and announced twice (APLANE-56,
+                # reproduced in its tests).
+                try:
+                    related_obj.refresh_from_db(fields=["deleted_at"])
+                except type(related_obj).DoesNotExist:
+                    continue  # hard-deleted meanwhile: nothing left to cascade
+            if not related_obj.deleted_at:
+                _cascade_row(run, related_obj)
+        except Exception as e:
+            run.fail(_node(instance), f"relation {related_name}", e, row=_node(related_obj))
+            if _connection_lost(type(related_obj), e):
+                # With the database down the remaining rows would only log the same error each.
+                break
+
+
+def _cascade_node(run, node, is_root=False, is_retry=False):
+    """Soft-delete what hangs off one row. Failures go to `run`, never to the caller, so a nested
+    walk cannot stop its siblings and only the task itself decides about a retry."""
+    app_label, model_name, instance_pk = node
     model_class = apps.get_model(app_label, model_name)
 
-    # Get the instance using all_objects to ensure we can get even if it's already soft deleted
+    # all_objects: the row is normally already soft deleted
     try:
         instance = model_class.all_objects.get(pk=instance_pk)
     except model_class.DoesNotExist:
         return
+    except Exception as e:
+        run.fail(node, "loading it", e)
+        _connection_lost(model_class, e)
+        return
+
+    # A listed node that is alive on a retry is left alone. It is one of:
+    # - a row whose save() failed: its parent is in the list too, and that walk deletes and
+    #   announces it if the parent is still deleted;
+    # - a row, or the root, restored since: deleting it again would undo the restore and announce
+    #   it twice;
+    # - a root that was alive on the first run and whose own save() failed at the end of it. The
+    #   retry cannot tell it from a restored one, so it STAYS ALIVE unless the request's own
+    #   commit has marked it deleted by then; the failure is logged. Its descendants that failed
+    #   are listed themselves and still walked. Both callers save the root's deleted_at before
+    #   queueing, so this needs a root that was restored, or not committed yet, on the first run.
+    # This covers listed nodes only. A row restored under a parent that is still deleted and still
+    # listed is deleted again, and announced again, by that parent's walk.
+    if is_retry and not instance.deleted_at:
+        return
 
     # The person who deleted the ROOT: its delete() saved it inside the request, so updated_by is
-    # them. Passed down the recursion, because every row this task saves runs BaseModel.save() with
-    # no current user, which sets updated_by (and created_by) to None — below the root nobody is
-    # left to read it from. A root with no updated_by gives None at every level (webhook still sent).
-    if actor_id is None:
-        actor_id = getattr(instance, "updated_by_id", None)
+    # them. Carried in `run`, because every row this task saves runs BaseModel.save() with no
+    # current user, which sets updated_by (and created_by) to None — below the root nobody is left
+    # to read it from. A root with no updated_by gives None at every level (webhook still sent).
+    if is_root and run.actor_id is None:
+        run.actor_id = getattr(instance, "updated_by_id", None)
 
     # Get all related fields that are reverse relationships
     all_related = [
         f for f in instance._meta.get_fields() if (f.one_to_many or f.one_to_one) and f.auto_created and not f.concrete
     ]
 
-    # Handle each related field
     for relation in all_related:
         related_name = relation.get_accessor_name()
-
-        # Skip if the relation doesn't exist
-        if not hasattr(instance, related_name):
-            continue
-
-        # Get the on_delete behavior name
-        on_delete_name = relation.on_delete.__name__ if hasattr(relation.on_delete, "__name__") else ""
-
-        if on_delete_name == "DO_NOTHING":
-            continue
-
-        elif on_delete_name == "SET_NULL":
-            # Handle SET_NULL relationships
-            if isinstance(relation, OneToOneRel):
-                # For OneToOne relationships
-                related_obj = getattr(instance, related_name, None)
-                if related_obj and isinstance(related_obj, models.Model):
-                    setattr(related_obj, relation.remote_field.name, None)
-                    related_obj.save(update_fields=[relation.remote_field.name])
-            else:
-                # For other relationships
-                related_queryset = getattr(instance, related_name).all()
-                related_queryset.update(**{relation.remote_field.name: None})
-
-        else:
-            # Handle CASCADE and other delete behaviors
-            try:
-                if relation.one_to_one:
-                    # Handle OneToOne relationships
-                    related_obj = getattr(instance, related_name, None)
-                    if related_obj:
-                        if hasattr(related_obj, "deleted_at"):
-                            if not related_obj.deleted_at:
-                                related_obj.deleted_at = timezone.now()
-                                related_obj.save()
-                                if related_obj._meta.label == "db.Issue":
-                                    _announce_cascaded_issue_delete(related_obj, actor_id)
-                                # Recursively handle related objects
-                                soft_delete_related_objects(
-                                    related_obj._meta.app_label,
-                                    related_obj._meta.model_name,
-                                    related_obj.pk,
-                                    using,
-                                    actor_id=actor_id,
-                                )
-                else:
-                    # Handle other relationships
-                    related_queryset = getattr(instance, related_name)(manager="objects").all()
-
-                    for related_obj in related_queryset:
-                        if hasattr(related_obj, "deleted_at"):
-                            # The queryset was read once, before the loop; a recursion earlier in
-                            # it may already have deleted this row through another path (a parent
-                            # newer than its sub-item, walked first under ordering -created_at;
-                            # Issue.state and Issue.project both CASCADE). Re-read, or the row is
-                            # saved and announced twice (APLANE-56, reproduced in its tests).
-                            related_obj.refresh_from_db(fields=["deleted_at"])
-                            if not related_obj.deleted_at:
-                                related_obj.deleted_at = timezone.now()
-                                related_obj.save()
-                                if related_obj._meta.label == "db.Issue":
-                                    _announce_cascaded_issue_delete(related_obj, actor_id)
-                                # Recursively handle related objects
-                                soft_delete_related_objects(
-                                    related_obj._meta.app_label,
-                                    related_obj._meta.model_name,
-                                    related_obj.pk,
-                                    using,
-                                    actor_id=actor_id,
-                                )
-            except Exception as e:
-                # Log the error or handle as needed
-                print(f"Error handling relation {related_name}: {str(e)}")
-                continue
+        try:
+            _cascade_relation(run, instance, relation, related_name)
+        except Exception as e:
+            run.fail(node, f"relation {related_name}", e)
+            _connection_lost(model_class, e)
 
     # Finally, soft delete the instance itself if it hasn't been deleted yet
     if hasattr(instance, "deleted_at") and not instance.deleted_at:
-        instance.deleted_at = timezone.now()
-        instance.save()
+        try:
+            instance.deleted_at = timezone.now()
+            instance.save()
+        except Exception as e:
+            run.fail(node, "saving its own deleted_at", e)
+            _connection_lost(model_class, e)
+
+
+@shared_task(bind=True, max_retries=_CASCADE_MAX_RETRIES)
+def soft_delete_related_objects(self, app_label, model_name, instance_pk, using=None, actor_id=None, pending=None):
+    """
+    Soft delete related objects for a given model instance.
+
+    `pending` is set only by this task's own retry: the nodes the previous run failed on, each as
+    [app_label, model_name, pk, what failed on it], walked instead of the root. It is last
+    and optional so messages queued by an older version still run.
+
+    Called directly instead of through celery, there is no message to retry and a failure raises
+    SoftDeleteCascadeError once everything else has been walked.
+    """
+    root = (app_label, model_name, str(instance_pk))
+    previous = {(app, model, pk): what for app, model, pk, what in pending or ()}
+    run = _CascadeRun(actor_id, previous, is_last=self.request.retries >= self.max_retries)
+    for node in previous or [root]:
+        _cascade_node(run, node, is_root=node == root, is_retry=bool(previous))
+
+    if not run.failed:
+        return
+
+    failed = [[*node, what] for node, what in run.failed.items()]
+    sample = ", ".join(f"{a}.{m} {pk}" for a, m, pk, _ in failed[:_CASCADE_ERROR_SAMPLE])
+    error = SoftDeleteCascadeError(
+        f"Soft-delete cascade of {app_label}.{model_name} {instance_pk} incomplete after "
+        f"{self.request.retries} retries, {len(failed)} nodes to revisit: {sample}"
+        + (f"; failed again, on nodes an earlier attempt logged: {dict(run.repeated)}" if run.repeated else "")
+    )
+    if self.request.retries:
+        log_exception(error)
+    try:
+        raise self.retry(
+            args=[app_label, model_name, str(instance_pk)],
+            kwargs={
+                "using": using,
+                # Resolved from the root by now; the retry may not walk the root at all
+                "actor_id": str(run.actor_id) if run.actor_id else None,
+                "pending": failed,
+            },
+            exc=error,
+            countdown=_CASCADE_RETRY_BASE_SECONDS * 2**self.request.retries,
+        )
+    except Reject as e:
+        # celery 5.5 turns a retry message it could not publish into this, and the nodes are lost
+        # with the message.
+        log_exception(SoftDeleteCascadeError(f"{error}; giving up, the retry could not be queued: {e.reason}"))
+        raise
 
 
 # @shared_task
