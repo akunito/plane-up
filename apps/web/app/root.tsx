@@ -4,11 +4,12 @@
  * See the LICENSE file for details.
  */
 
+import { useEffect, useState } from "react";
 import type { ReactNode } from "react";
 import Script from "next/script";
 import { Links, Meta, Outlet, Scripts } from "react-router";
 import type { LinksFunction } from "react-router";
-import { ThemeProvider, useTheme } from "next-themes";
+import { ThemeProvider } from "next-themes";
 // plane imports
 import { SITE_DESCRIPTION, SITE_NAME } from "@plane/constants";
 import { cn } from "@plane/utils";
@@ -159,15 +160,17 @@ export default function Root() {
   );
 }
 
+// `ssr: false` still renders this once, at build time, into index.html, and the browser hydrates that markup: the
+// first render must not read the theme or `window`. It did until APLANE-51: 42 x React #418 (Chromium) and a #423 (the whole
+// document rebuilt on the client) on every load of `/`, measured on dev 2026-12-22. LogoSpinner picks its image from
+// the theme, which the build does not know, so it waits for the mount.
 export function HydrateFallback() {
-  const { resolvedTheme } = useTheme();
-
-  // if we are on the server or the theme is not resolved, return an empty div
-  if (typeof window === "undefined" || resolvedTheme === undefined) return <div />;
+  const [isMounted, setIsMounted] = useState(false);
+  useEffect(() => setIsMounted(true), []);
 
   return (
     <div className="relative flex h-dvh w-full items-center justify-center bg-canvas">
-      <LogoSpinner />
+      {isMounted && <LogoSpinner />}
     </div>
   );
 }
