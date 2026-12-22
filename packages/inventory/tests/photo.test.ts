@@ -90,7 +90,7 @@ describe("uploadPhoto", () => {
     const out = await uploadPhoto<{ photo: string }>(opts, "p1", "i1", PHOTO, () => {
       confirmingAfter = seen.length;
     });
-    expect(out).toMatchObject({ kind: "ok", body: { photo: "a1" } });
+    expect(out).toMatchObject({ kind: "ok", body: { photo: "a1" }, asset: "a1" });
     // After the bytes reached storage and before the confirm left: the merge time of its answer (audit F1).
     expect(confirmingAfter).toBe(2);
     expect(seen.map((s) => [s.init.method, s.url])).toEqual([
@@ -109,6 +109,15 @@ describe("uploadPhoto", () => {
     const out = await uploadPhoto(opts, "p1", "i1", PHOTO);
     expect(out).toEqual({ kind: "refused", status: 400, error: "too_large" });
     expect(seen).toHaveLength(1);
+  });
+
+  it("reports the id of the bytes it sent, not the photo another phone confirmed at the same moment", async () => {
+    const { opts } = recorder([
+      json(200, { asset_id: "a1", upload_data: { url: "https://storage.test/b", fields: {} } }),
+      new Response(null, { status: 204 }),
+      json(200, { id: "i1", photo: "a2" }),
+    ]);
+    expect(await uploadPhoto(opts, "p1", "i1", PHOTO)).toMatchObject({ body: { photo: "a2" }, asset: "a1" });
   });
 
   it("is a failure, never a confirmation, when storage refuses or the network drops", async () => {

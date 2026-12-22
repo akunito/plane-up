@@ -191,7 +191,8 @@ interface Started {
 }
 
 /**
- * Upload an already shrunk photo and make it the item's photo. Answers the item's payload. A failure at
+ * Upload an already shrunk photo and make it the item's photo. Answers the item's payload and `asset`, the id these
+ * bytes have: the payload's photo is the item's current one, another phone's when both confirm at once. A failure at
  * storage is "failed"/"server" (or "offline"); the pending row it leaves is the server's to expire.
  */
 export async function uploadPhoto<T>(
@@ -202,7 +203,7 @@ export async function uploadPhoto<T>(
   /** Called just before the confirming request: the payload it answers is as fresh as that moment, not as the
    * start of an upload that can take two minutes (merges by fetch time drop it otherwise; phase 8 audit F1). */
   beforeConfirm?: () => void
-): Promise<Fetched<T>> {
+): Promise<Exclude<Fetched<T>, { kind: "ok" }> | (Extract<Fetched<T>, { kind: "ok" }> & { asset: string })> {
   const path = photoPath(opts, projectId, itemId);
   const started = await requestJson<Started>(opts, "POST", path, { type: photo.type, size: photo.size });
   if (started.kind !== "ok") return started;
@@ -225,7 +226,8 @@ export async function uploadPhoto<T>(
   }
   if (!stored.ok) return { kind: "failed", failure: "server", status: stored.status };
   beforeConfirm?.();
-  return requestJson<T>(opts, "PATCH", `${path}${encodeURIComponent(asset_id)}/`, {});
+  const out = await requestJson<T>(opts, "PATCH", `${path}${encodeURIComponent(asset_id)}/`, {});
+  return out.kind === "ok" ? { ...out, asset: asset_id } : out;
 }
 
 export const removePhoto = <T>(opts: ClientOptions, projectId: string, itemId: string) =>

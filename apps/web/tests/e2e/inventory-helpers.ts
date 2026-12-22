@@ -69,12 +69,18 @@ export async function addPhoto(page: Page, name: "Salt" | "Detergent"): Promise<
   return asset_id;
 }
 
-/** What the device keeps of photos (APLANE-84): whose, asset ids, bytes, and the ids that have both images stored. */
+/** What the device keeps of photos (APLANE-84): whose, asset ids, bytes, the ids that have both images stored, and the entries. */
 export const keptPhotos = (page: Page) =>
   page.evaluate(
     () =>
-      new Promise<{ owner: string | null; ids: string[]; bytes: number; blobs: string[] }>((resolve) => {
-        const nothing = { owner: null, ids: [], bytes: 0, blobs: [] };
+      new Promise<{
+        owner: string | null;
+        ids: string[];
+        bytes: number;
+        blobs: string[];
+        metas: { id: string; size: number; list: string; used: number }[];
+      }>((resolve) => {
+        const nothing = { owner: null, ids: [], bytes: 0, blobs: [], metas: [] };
         const open = indexedDB.open("plane-shopping-photos");
         // Opened before the app made it: never leave an empty database of version 1 behind, the app would keep it.
         open.addEventListener("upgradeneeded", () => open.transaction!.abort());
@@ -85,13 +91,14 @@ export const keptPhotos = (page: Page) =>
           const all = tx.objectStore("meta").getAll();
           const keys = tx.objectStore("blobs").getAllKeys();
           tx.addEventListener("complete", () => {
-            const metas = all.result as { id: string; size: number }[];
+            const metas = all.result as { id: string; size: number; list: string; used: number }[];
             const stored = new Set(keys.result.map(String));
             const ids = [...new Set([...stored].map((k) => k.split(":")[0]!))];
             open.result.close();
             resolve({
               owner: (owner.result as string | undefined) ?? null,
               ids: metas.map((m) => m.id),
+              metas,
               bytes: metas.reduce((n, m) => n + m.size, 0),
               blobs: ids.filter((id) => stored.has(`${id}:full`) && stored.has(`${id}:thumb`)),
             });
@@ -183,6 +190,18 @@ export async function restoreSeed(page: Page) {
       // oxlint-disable-next-line no-await-in-loop
       const pinned = ((await pinRes.json()) as { results: { result: string }[] }).results[0];
       expect(pinned?.result, `restoreSeed pin ${name}: ${JSON.stringify(pinned)}`).toBe("applied");
+      // oxlint-disable-next-line no-await-in-loop
+      Object.assign(now, await item(page, name));
+    }
+    // Moved by the photo store test (APLANE-84); a test killed by its timeout skips its own `finally`.
+    if (name === "Detergent" && now.list.id !== INV!.inventory.lists["Groceries"]) {
+      // oxlint-disable-next-line no-await-in-loop -- rare: only after a test stopped half-way
+      const moved = await apiPatch(
+        page,
+        `/api/workspaces/qa-inv/projects/${now.project.id}/inventory/items/${now.id}/`,
+        { inventory_list: INV!.inventory.lists["Groceries"] }
+      );
+      expect(moved.ok(), `restoreSeed move ${name}: ${moved.status()}`).toBeTruthy();
       // oxlint-disable-next-line no-await-in-loop
       Object.assign(now, await item(page, name));
     }

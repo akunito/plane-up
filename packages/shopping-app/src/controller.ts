@@ -642,7 +642,7 @@ export class Controller {
     await this.updateQueue((s) => refreshed(s, payloads), target);
     if (this.store !== target) return;
     this.set({
-      known: this.learned(mergeSnapshot(this.state.known, payloads, startedAt, revsAtStart)),
+      known: this.learned(mergeSnapshot(this.state.known, payloads, startedAt, revsAtStart), payloads, startedAt),
       orders: out.list.on_the_way as unknown as Order[],
       covered,
       connection: null,
@@ -678,7 +678,9 @@ export class Controller {
     for (const o of out.open_orders as unknown as Order[]) orders.set(o.id, o);
     this.set({
       known: this.learned(
-        dropMissingFromList(mergeFetched(this.state.known, payloads, startedAt), listId, payloads, startedAt)
+        dropMissingFromList(mergeFetched(this.state.known, payloads, startedAt), listId, payloads, startedAt),
+        payloads,
+        startedAt
       ),
       orders: [...orders.values()],
       connection: null,
@@ -705,7 +707,10 @@ export class Controller {
     const payloads = out.body.items as unknown as ItemData[];
     await this.updateQueue((s) => refreshed(s, payloads), target);
     if (this.store !== target) return null;
-    this.set({ known: this.learned(mergeFetched(this.state.known, payloads, startedAt)), connection: null });
+    this.set({
+      known: this.learned(mergeFetched(this.state.known, payloads, startedAt), payloads, startedAt),
+      connection: null,
+    });
     return { ids: payloads.map((p) => p.id), categories: out.body.categories, stores: out.body.stores };
   }
 
@@ -1005,8 +1010,13 @@ export class Controller {
   }
 
   /** What a server answer leaves known, and the photos it makes stale let go. */
-  private learned(known: Record<string, Known>): Record<string, Known> {
+  private learned(
+    known: Record<string, Known>,
+    payloads: readonly ItemData[] = [],
+    startedAt = 0
+  ): Record<string, Known> {
     const next = this.alive(known);
+    this.photos.answered(payloads, startedAt);
     this.photos.reconcile(this.state.known, next);
     return next;
   }
@@ -1034,9 +1044,10 @@ export class Controller {
       }
       if (!shrunk) return { kind: "refused", status: 0, error: "too_large" };
       const out = await uploadPhoto<ItemData>(this.client(), projectId, itemId, shrunk, confirming);
-      const asset = out.kind === "ok" ? out.body.photo : null;
       // Stored once the item is known to have it (Photos.settle); the upload does not wait for that.
-      if (asset && this.store === target) this.photos.seed({ item: itemId, project: projectId, asset }, shrunk);
+      // Not when the item ended up with another phone's photo: these bytes are not that one.
+      if (out.kind === "ok" && out.body.photo === out.asset && this.store === target)
+        this.photos.seed({ item: itemId, project: projectId, asset: out.asset }, shrunk);
       return out;
     });
   }
@@ -1080,7 +1091,7 @@ export class Controller {
     if (!target || this.store !== target || this.openedOffline || !this.ownsStore()) return; // a switch meanwhile
     await this.updateQueue((s) => refreshed(s, payloads), target);
     if (this.store !== target) return;
-    this.set({ known: this.learned(mergeFetched(this.state.known, payloads, startedAt)) });
+    this.set({ known: this.learned(mergeFetched(this.state.known, payloads, startedAt), payloads, startedAt) });
     this.saveSnapshot();
   }
 

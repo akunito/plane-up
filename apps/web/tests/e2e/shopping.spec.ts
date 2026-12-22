@@ -15,7 +15,16 @@
 import fs from "node:fs";
 import path from "node:path";
 import type { Locator, Page } from "@playwright/test";
-import { apiDelete, apiPost, authFile, expect, expectNoHorizontalOverflow, SCREENSHOT_STYLE, test } from "./helpers";
+import {
+  apiDelete,
+  apiPatch,
+  apiPost,
+  authFile,
+  expect,
+  expectNoHorizontalOverflow,
+  SCREENSHOT_STYLE,
+  test,
+} from "./helpers";
 import {
   INV,
   addPhoto,
@@ -431,7 +440,7 @@ test.describe("shopping app @shopping", () => {
     await expect.poll(async () => (await keptPhotos(page)).ids).toEqual([]);
   });
 
-  test("APLANE-84: the device's photo store: someone else's go, the cap evicts the oldest, a deleted item's go", async ({
+  test("APLANE-84: the device's photo store: someone else's go, the cap evicts the oldest, a deleted item's go, uses and moves are written", async ({
     page,
   }) => {
     const asset = await addPhoto(page, "Detergent");
@@ -442,7 +451,7 @@ test.describe("shopping app @shopping", () => {
     await expect.poll(async () => (await keptPhotos(page)).blobs).toEqual([asset]);
     const mine = (await keptPhotos(page)).owner!;
     const [old, newer, theirs] = ["old", "newer", "theirs"].map((n) => `00000000-qa-${n}`) as [string, string, string];
-    const list = detergent.list.id;
+    const list = INV!.inventory.lists["Groceries"]!;
     const MB = 1024 * 1024;
 
     // Someone else's: cleared when this person's app opens the store.
@@ -465,6 +474,48 @@ test.describe("shopping app @shopping", () => {
     await open(page, `#/inventory/${list}`);
     await expect.poll(async () => (await keptPhotos(page)).ids).toEqual([asset]);
     expect((await keptPhotos(page)).blobs).toEqual([asset]);
+
+    // Looked at long after its last use: the use is written.
+    const entryNow = async () => (await keptPhotos(page)).metas.find((m) => m.id === asset);
+    const stored = { ...planted(asset, list, 1000, 2), item: detergent.id };
+    await plantPhotos(page, mine, [stored]);
+    await open(page);
+    await page.reload();
+    await expect.poll(async () => (await entryNow())?.used ?? 0).toBeGreaterThan(Date.now() - 60_000);
+    expect(await entryNow()).toMatchObject({ list, size: 1000 });
+
+    // Its item moved to another list of the same project, on another phone: the new list is written.
+    const lists = (await (await page.request.get("/api/workspaces/qa-inv/inventory/lists/")).json()) as {
+      lists: { id: string; project: string }[];
+    };
+    const other = lists.lists.find((l) => l.project === detergent.project.id && l.id !== list)!.id;
+    const move = (to: string) =>
+      apiPatch(page, `/api/workspaces/qa-inv/projects/${detergent.project.id}/inventory/items/${detergent.id}/`, {
+        inventory_list: to,
+      });
+    const refreshed = async () => {
+      const answer = page.waitForResponse((r) => r.url().endsWith("/inventory/shopping-list/"));
+      await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+      await answer;
+    };
+    try {
+      await move(other);
+      await refreshed();
+      await expect.poll(async () => (await entryNow())?.list).toBe(other);
+      expect((await entryNow())!.used).toBeGreaterThan(2);
+
+      // The same update while the store is someone else's changes nothing in it.
+      await plantPhotos(page, "someone-else:qa-inv", [{ ...stored, list: other }]);
+      await move(list);
+      await refreshed();
+      // Nothing to wait for when nothing must happen: the update above took far less than this.
+      await page.waitForTimeout(1000);
+      const untouched = await keptPhotos(page);
+      expect(untouched.owner).toBe("someone-else:qa-inv");
+      expect(untouched.metas).toEqual([{ ...stored, list: other }]);
+    } finally {
+      await move(list);
+    }
   });
 
   test("APLANE-84: at 100, 130 and 200 % text a row with a photo leaves its name room", async ({ page }) => {

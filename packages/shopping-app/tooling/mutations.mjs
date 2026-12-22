@@ -141,7 +141,12 @@ const M = [
     "if (this.index.has(ref.asset)) void this.showStored(ref);",
     "if (false) void this.showStored(ref);",
   ],
-  ["an uploaded photo is downloaded back", "src/controller.ts", "if (asset && this.store === target)", "if (false)"],
+  [
+    "an uploaded photo is downloaded back",
+    "src/controller.ts",
+    'if (out.kind === "ok" && out.body.photo === out.asset && this.store === target)',
+    "if (false)",
+  ],
   // The audit of APLANE-84.
   [
     "M1 someone else's photos stay when the start ends early",
@@ -183,9 +188,29 @@ const M = [
   [
     "L3 an upload waits for the photo store",
     "src/controller.ts",
-    "if (asset && this.store === target) this.photos.seed({ item: itemId, project: projectId, asset }, shrunk);",
-    "if (asset && this.store === target) await this.photos.full({ item: itemId, project: projectId, asset });",
+    "        this.photos.seed({ item: itemId, project: projectId, asset: out.asset }, shrunk);",
+    "        await this.photos.full({ item: itemId, project: projectId, asset: out.asset });",
   ],
+  [
+    "F1 photos: an upload is stored as another phone's photo",
+    "src/controller.ts",
+    'if (out.kind === "ok" && out.body.photo === out.asset && this.store === target)\n        this.photos.seed({ item: itemId, project: projectId, asset: out.asset }, shrunk);',
+    'if (out.kind === "ok" && this.store === target)\n        this.photos.seed({ item: itemId, project: projectId, asset: out.body.photo! }, shrunk);',
+  ],
+  [
+    "F2 photos: an upload of a deleted item stays held",
+    "src/photos.ts",
+    "for (const [asset, { ref }] of this.seeds) if (this.gone.has(ref.item)) this.seeds.delete(asset);",
+    "",
+  ],
+  [
+    "F2 photos: an upload is held after a sign-out",
+    "src/photos.ts",
+    "if (!this.owner || this.gone.has(ref.item)) return;",
+    "if (this.gone.has(ref.item)) return;",
+  ],
+  ["F2 photos: a replaced upload stays held", "src/photos.ts", "if (startedAt > at && ", "if (false && "],
+  ["F2 photos: an answer from before the commit drops the upload", "src/photos.ts", "if (startedAt > at && ", "if ("],
   [
     "N1 photos: a stale download blocks its photo for an hour",
     "src/photos.ts",

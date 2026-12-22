@@ -288,7 +288,7 @@ export class Photos {
   private failed = new Map<string, { times: number; retryAt: number; project: string }>();
   private downloads = new Map<string, Download>();
   /** Photos this device just uploaded: taken from here instead of the network. One per item, until it is stored. */
-  private seeds = new Map<string, { ref: PhotoRef; photo: Blob }>();
+  private seeds = new Map<string, { ref: PhotoRef; photo: Blob; at: number }>();
   /** Items that were known and are not any more; one can come back (moved to another list). */
   private gone = new Set<string>();
   /** Set by the first loss since open(): see reclaim(). */
@@ -561,10 +561,22 @@ export class Photos {
     return out.photo;
   }
 
-  /** A photo this device is uploading, before its item is known to have it. */
+  /** A photo this device just uploaded, called when its confirmation arrived and before its item is known to have it. */
   seed(ref: PhotoRef, photo: Blob): void {
+    // Signed out during the upload, or the item was deleted meanwhile.
+    if (!this.owner || this.gone.has(ref.item)) return;
     for (const [asset, s] of this.seeds) if (s.ref.item === ref.item) this.seeds.delete(asset);
-    this.seeds.set(ref.asset, { ref, photo });
+    this.seeds.set(ref.asset, { ref, photo, at: this.deps.now() });
+  }
+
+  /**
+   * What the server said items have, asked for at `startedAt`. A held upload whose item has another photo, or none,
+   * was replaced for good only when the question was asked after the upload's confirmation had arrived: an older one
+   * may have been read before the upload committed (N1).
+   */
+  answered(items: readonly { id: string; photo?: string | null }[], startedAt: number): void {
+    for (const [asset, { ref, at }] of this.seeds)
+      if (startedAt > at && items.some((i) => i.id === ref.item && i.photo !== asset)) this.seeds.delete(asset);
   }
 
   /**
@@ -636,6 +648,8 @@ export class Photos {
     if (!this.owner) return;
     for (const item of this.gone) if (item in after) this.gone.delete(item);
     for (const item in before) if (!(item in after)) this.gone.add(item);
+    // Deleted, as far as this page knows. If it only moved, its photo is downloaded when it is seen again.
+    for (const [asset, { ref }] of this.seeds) if (this.gone.has(ref.item)) this.seeds.delete(asset);
     const stale = (asset: string, item: string) => {
       const now = after[item];
       return now ? now.data.photo !== asset : item in before;

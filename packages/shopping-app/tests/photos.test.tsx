@@ -94,6 +94,8 @@ const deps = (extra: Partial<PhotosDeps> & { fetchImpl?: ClientOptions["fetchImp
   ...extra,
 });
 
+/** Uploads kept in memory until their item is known to have them. */
+const heldUploads = (c: Photos) => [...(c as unknown as { seeds: Map<string, unknown> }).seeds.keys()];
 const row = (id: string) => document.querySelector<HTMLElement>(`[data-item="${id}"]`)!;
 const thumb = (name: string) => screen.getByRole("button", { name: `${name}: Show photo` });
 const shown = (name: string) => thumb(name).querySelector("img") !== null;
@@ -587,6 +589,94 @@ describe("a photo that was only stale for a moment (N1, N2)", () => {
     expect(kept()).toContain(asset);
     expect(shown("Celery")).toBe(true);
     expect(api.photoReads).toEqual([]);
+  });
+
+  const upload = (c: Controller) => c.setPhoto(CELERY, new File([new Uint8Array(9)], "x.jpg"));
+  /** Runs once, before the server handles the upload's confirmation (or, with `after`, before its answer arrives). */
+  function onConfirm(run: () => unknown, after = false): void {
+    const real = api.fetch;
+    api.fetch = async (input, init) => {
+      if (init?.method !== "PATCH") return real(input, init);
+      api.fetch = real;
+      if (!after) await run();
+      const res = await real(input, init);
+      if (after) await run();
+      return res;
+    };
+  }
+
+  it("another phone confirmed at the same moment: our bytes are not stored as its photo, which is downloaded (F1)", async () => {
+    const c = await open();
+    api.photoReads = [];
+    const real = api.fetch;
+    api.fetch = async (input, init) => {
+      const res = await real(input, init);
+      if (init?.method !== "PATCH") return res;
+      api.data.get(CELERY)!.photo = PHOTO_C;
+      return new Response(JSON.stringify({ ...(await res.json()), photo: PHOTO_C }), {
+        headers: { "content-type": "application/json" },
+      });
+    };
+    await act(async () => void (await upload(c)));
+    await tick();
+    expect(heldUploads(c.photos)).toEqual([]);
+    expect(api.photoReads).toEqual([PHOTO_C]);
+    expect((await db.get(`${ME.id}:home`, PHOTO_C, "full")) as Blob).toHaveProperty("size", api.photoBytes);
+    expect(shown("Celery")).toBe(true);
+  });
+
+  it("an upload whose item is then deleted is not held (F2)", async () => {
+    const c = await open();
+    // Read before the commit: the upload is held, its item seems to have the old photo.
+    onConfirm(async () => {
+      now += 1;
+      await c.refresh();
+    });
+    await act(async () => void (await upload(c)));
+    await tick();
+    expect(heldUploads(c.photos)).toHaveLength(1);
+    await act(async () => void (await c.deleteItem(CELERY)));
+    await tick();
+    expect(heldUploads(c.photos)).toEqual([]);
+    expect(kept()).toEqual([PHOTO_B]);
+  });
+
+  it("a sign-out during the upload: nothing is held (F2)", async () => {
+    const c = await open();
+    const detach = c.attach(window);
+    onConfirm(
+      () =>
+        window.dispatchEvent(
+          new StorageEvent("storage", { key: "plane-shopping:user", oldValue: ME.id, newValue: null })
+        ),
+      true
+    );
+    await act(async () => void (await upload(c)));
+    await tick();
+    detach();
+    expect(heldUploads(c.photos)).toEqual([]);
+    expect(kept()).toEqual([]);
+  });
+
+  it("a held upload goes when an answer asked for after its confirmation names another photo, not before (F2)", async () => {
+    const c = await open();
+    onConfirm(async () => {
+      now += 1;
+      await c.refresh();
+    });
+    await act(async () => void (await upload(c)));
+    await tick();
+    const ours = api.data.get(CELERY)!.photo!;
+    expect(heldUploads(c.photos)).toEqual([ours]);
+    // Asked for in the same millisecond: cannot be told from one read before the commit.
+    api.data.get(CELERY)!.photo = PHOTO_C;
+    await act(() => c.refresh());
+    expect(heldUploads(c.photos)).toEqual([ours]);
+    now += 1;
+    await act(() => c.refresh());
+    await tick();
+    expect(heldUploads(c.photos)).toEqual([]);
+    expect(kept()).toEqual([PHOTO_B, PHOTO_C].toSorted());
   });
 
   /** One item whose photo and list the test sets, as the server's answers would. */
