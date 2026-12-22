@@ -130,6 +130,7 @@ export const en = {
   barcode: "Barcode",
   photo: "Photo",
   photo_of: "Photo of {item}",
+  photo_show: "Show photo",
   photo_add: "Add photo",
   photo_replace: "Change photo",
   photo_take: "Take photo",

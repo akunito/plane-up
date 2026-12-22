@@ -3,7 +3,19 @@
 
 import { describe, expect, it } from "vitest";
 
-import { PHOTO_MAX_SIDE, fitSize, photoUrl, removePhoto, shrinkPhoto, uploadPhoto } from "../src/photo";
+import {
+  PHOTO_MAX_SIDE,
+  THUMB_LONG,
+  THUMB_SHORT,
+  fetchPhoto,
+  fitSize,
+  makeThumb,
+  photoUrl,
+  removePhoto,
+  shrinkPhoto,
+  thumbSize,
+  uploadPhoto,
+} from "../src/photo";
 import type { Decoded, ImageEnv } from "../src/photo";
 
 describe("fitSize", () => {
@@ -118,5 +130,77 @@ describe("photoUrl and removePhoto", () => {
     const { seen, opts } = recorder([json(200, { id: "i1", photo: null })]);
     expect(await removePhoto(opts, "p1", "i1")).toMatchObject({ kind: "ok", body: { photo: null } });
     expect([seen[0].init.method, seen[0].url]).toEqual(["DELETE", BASE]);
+  });
+});
+
+describe("thumbnails (APLANE-84)", () => {
+  it("fit the short side, never enlarge, and bound a panorama", () => {
+    expect(thumbSize(1200, 1600)).toEqual({ width: THUMB_SHORT, height: 192 });
+    expect(thumbSize(1600, 1200)).toEqual({ width: 192, height: THUMB_SHORT });
+    expect(thumbSize(100, 90)).toEqual({ width: 100, height: 90 });
+    expect(thumbSize(1600, 100)).toEqual({ width: THUMB_LONG, height: 27 });
+  });
+
+  it("are encoded once at that size, and the decoded photo is released even when encoding fails", async () => {
+    const { env, calls, closed } = fakeEnv([5000], { width: 1200, height: 1600 });
+    expect((await makeThumb(PHOTO, env)).size).toBe(5000);
+    expect(calls).toEqual([{ width: 144, height: 192, quality: 0.7 }]);
+    expect(closed()).toBe(1);
+    env.encode = async () => {
+      throw new Error("no canvas");
+    };
+    await expect(makeThumb(PHOTO, env)).rejects.toThrow("no canvas");
+    expect(closed()).toBe(2);
+  });
+});
+
+describe("fetchPhoto (APLANE-84)", () => {
+  it("asks Plane's address, past the HTTP cache, with the session", async () => {
+    const { seen, opts } = recorder([
+      new Response(new Uint8Array(2048), { headers: { "content-type": "image/jpeg" } }),
+    ]);
+    const out = await fetchPhoto(opts, "p1", "i1", "a1");
+    expect(out.kind === "ok" && out.photo.size).toBe(2048);
+    expect(seen[0].url).toBe(`${BASE}a1/`);
+    expect(seen[0].init).toMatchObject({ cache: "no-store", credentials: "same-origin" });
+  });
+
+  it("stops when told to, also when told before it began", async () => {
+    const seen: AbortSignal[] = [];
+    const fetchImpl = ((_url: string, init: RequestInit) => {
+      seen.push(init.signal!);
+      return new Promise((_ok, no) => {
+        if (init.signal!.aborted) no(new DOMException("aborted", "AbortError"));
+        init.signal!.addEventListener("abort", () => no(new DOMException("aborted", "AbortError")));
+      });
+    }) as unknown as typeof fetch;
+    const stop = new AbortController();
+    const running = fetchPhoto({ ...recorder([]).opts, fetchImpl }, "p1", "i1", "a1", stop.signal);
+    stop.abort();
+    expect(await running).toEqual({ kind: "failed" });
+    expect(await fetchPhoto({ ...recorder([]).opts, fetchImpl }, "p1", "i1", "a1", stop.signal)).toEqual({
+      kind: "failed",
+    });
+    expect(seen.map((s) => s.aborted)).toEqual([true, true]);
+  });
+
+  it("tells a photo that is gone from a failure worth another try, and never throws", async () => {
+    const expired = new Response("<Error/>", { status: 403 });
+    Object.defineProperty(expired, "redirected", { value: true });
+    const html = new Response("<html></html>", { headers: { "content-type": "text/html" } });
+    const empty = new Response(new Uint8Array(0), { headers: { "content-type": "image/jpeg" } });
+    for (const [name, answer, kind] of [
+      ["not found", json(404, { error: "not found" }), "gone"],
+      ["a guest", json(403, { error: "forbidden" }), "gone"],
+      ["an expired storage link", expired, "failed"],
+      ["signed out", json(401, {}), "failed"],
+      ["a server error", json(503, {}), "failed"],
+      ["a sign-in page", html, "failed"],
+      ["no bytes", empty, "failed"],
+      ["no network", new TypeError("network"), "failed"],
+    ] as const) {
+      const { opts } = recorder([answer]);
+      expect(await fetchPhoto(opts, "p1", "i1", "a1"), name).toEqual({ kind });
+    }
   });
 });

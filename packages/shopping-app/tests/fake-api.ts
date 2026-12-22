@@ -67,6 +67,14 @@ export class FakeApi {
   data = new Map<string, Data>();
   calls: Call[] = [];
   workspaces: { slug: string; name: string; role?: number }[] = [{ slug: "home", name: "Home" }];
+  /** Whose session it is. */
+  me = ME;
+  /** The lists that person can see; null = all of them. */
+  visible: string[] | null = null;
+  /** GET lists/ answers this status instead. */
+  listsStatus: number | null = null;
+  /** GET lists/<id>/items/ answers 200 with an empty object. */
+  listWithoutItems = false;
   /** Answer every request with this instead (a status and an optional JSON body). */
   fail: { status: number; json?: unknown } | null = null;
   ordersAt = new Map<string, string>();
@@ -75,6 +83,12 @@ export class FakeApi {
   pendingPhotos = new Set<string>();
   /** Runs while storage "receives" a photo, before it answers: a refresh racing the upload. */
   onStorage: (() => Promise<unknown>) | null = null;
+  /** GET of a photo's bytes (APLANE-84): the asset ids asked for, and how they fail instead: a status, or "drop" (no network). */
+  photoReads: string[] = [];
+  photoFail: number | "drop" | null = null;
+  /** Held until it resolves: a download still running while something else happens. */
+  photoGate: Promise<unknown> | null = null;
+  photoBytes = 1000;
   /** Answers 500 to any ops/ request carrying an operation this matches (one that always breaks the server). */
   poisonOp: ((op: Operation) => boolean) | null = null;
   /** Every operation is refused for its format version, as a newer server would (S25). */
@@ -141,6 +155,10 @@ export class FakeApi {
       .flatMap((c) => (c.body as { ops: Operation[] }).ops);
   }
 
+  private sees(list: string): boolean {
+    return !this.visible || this.visible.includes(list);
+  }
+
   private payload(id: string) {
     const s = this.server.items.get(id)!;
     const d = this.data.get(id)!;
@@ -194,33 +212,43 @@ export class FakeApi {
     const url = new URL(path, "http://x");
     const p = url.pathname;
     if (p === "/api/users/me/settings/")
-      return [200, { workspace: { last_workspace_slug: "home", fallback_workspace_slug: "home" } }];
-    if (p === "/api/users/me/workspaces/") return [200, this.workspaces];
-    if (/^\/api\/workspaces\/[^/]+\/projects\/$/.test(p))
-      return this.projectsStatus ? [this.projectsStatus, { error: "no" }] : [200, this.projects];
-    if (p.endsWith("/inventory/lists/") && !p.includes("/projects/"))
       return [
         200,
         {
-          me: ME,
+          id: this.me.id,
+          workspace: this.workspaces.length ? { last_workspace_slug: "home", fallback_workspace_slug: "home" } : {},
+        },
+      ];
+    if (p === "/api/users/me/workspaces/") return [200, this.workspaces];
+    if (/^\/api\/workspaces\/[^/]+\/projects\/$/.test(p))
+      return this.projectsStatus ? [this.projectsStatus, { error: "no" }] : [200, this.projects];
+    if (p.endsWith("/inventory/lists/") && !p.includes("/projects/")) {
+      if (this.listsStatus) return [this.listsStatus, { error: "no" }];
+      return [
+        200,
+        {
+          me: this.me,
           projects: [
             { id: PROJECT, name: "Home", identifier: "H", network: 0, members: [ME, BO], admins_outside: 0 },
             { id: SECRET, name: "Me", identifier: "M", network: 0, members: [ME], admins_outside: 0 },
           ],
-          lists: Object.entries(LISTS).map(([id, l]) => ({
-            id,
-            name: l.name,
-            project: l.project,
-            default_mode: "on_demand",
-            sort_order: 0,
-            item_count: 0,
-          })),
+          lists: Object.entries(LISTS)
+            .filter(([id]) => this.sees(id))
+            .map(([id, l]) => ({
+              id,
+              name: l.name,
+              project: l.project,
+              default_mode: "on_demand",
+              sort_order: 0,
+              item_count: 0,
+            })),
         },
       ];
+    }
     if (p.endsWith("/inventory/preferences/"))
       return [200, method === "PUT" ? body : { category_order: [], default_grouping: "category" }];
     if (p.endsWith("/inventory/shopping-list/")) {
-      const items = [...this.data.keys()].map((id) => this.payload(id));
+      const items = [...this.data].filter(([, d]) => this.sees(d.list)).map(([id]) => this.payload(id));
       const rows = items.filter((i) => i.to_buy > 0);
       const orders = this.openOrders();
       const waiting = new Set(orders.map((o) => o.item));
@@ -288,6 +316,7 @@ export class FakeApi {
         this.data.set(id, { name: b.name, list: listId });
         return [201, this.payload(id)];
       }
+      if (this.listWithoutItems) return [200, {}];
       const ids = [...this.data.entries()].filter(([, d]) => d.list === listId).map(([id]) => id);
       return [
         200,
@@ -341,6 +370,16 @@ export class FakeApi {
     const method = init?.method ?? "GET";
     const body = typeof init?.body === "string" ? JSON.parse(init.body) : undefined;
     this.calls.push({ method, path, body });
+    const bytes = method === "GET" && path.match(/\/inventory\/items\/([^/]+)\/photo\/([^/]+)\/$/);
+    if (bytes) {
+      this.photoReads.push(bytes[2]!);
+      if (this.photoGate) await this.photoGate;
+      if (this.photoFail === "drop") throw new TypeError("Failed to fetch");
+      const found = this.data.get(bytes[1]!)?.photo === bytes[2];
+      if (this.photoFail || !found)
+        return new Response("{}", { status: this.photoFail ?? 404, headers: { "content-type": "application/json" } });
+      return new Response(new Uint8Array(this.photoBytes), { headers: { "content-type": "image/jpeg" } });
+    }
     if (path === STORAGE && this.onStorage) await this.onStorage();
     if (this.dropHistory && path.endsWith("/history/")) throw new TypeError("Failed to fetch");
     if (this.dropProjects && /\/api\/workspaces\/[^/]+\/projects\/$/.test(path)) throw new TypeError("Failed to fetch");

@@ -263,9 +263,11 @@ export class UserStore implements IUserStore {
   signOut = async (): Promise<void> => {
     await this.authService.signOut(API_BASE_URL);
     // The shopping app (/shopping/, same origin) opens offline from the last user's saved list: forget who
-    // that was, so whoever holds the device next never sees it (APLANE-64). Its queue stays stored.
+    // that was, so whoever holds the device next never sees it (APLANE-64). Its queue stays stored, the item
+    // photos it kept go (APLANE-84). Not awaited: an open shopping page can hold the deletion up.
     try {
       localStorage.removeItem("plane-shopping:user");
+      indexedDB.deleteDatabase("plane-shopping-photos");
     } catch {
       // storage blocked: nothing to forget
     }

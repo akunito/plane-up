@@ -12,7 +12,7 @@
  */
 import type { Page } from "@playwright/test";
 import { authFile, expect, test } from "./helpers";
-import { INV, restoreSeed, server } from "./inventory-helpers";
+import { INV, addPhoto, keptPhotos, restoreSeed, server } from "./inventory-helpers";
 
 const MARKER = 'meta[name="plane-shopping-shell"]';
 
@@ -128,6 +128,64 @@ test.describe("shopping app offline @shopping-offline", () => {
     await context.setOffline(false);
     await expect(page.getByText(/Waiting to be sent/)).toHaveCount(0, { timeout: 20_000 });
     await server(page, "Milk", "needed").toBe(false);
+  });
+
+  test("APLANE-84: a photo seen before shows with no network, in the row and large; clearing the last user, as a sign-out does, removes it", async ({
+    page,
+    context,
+  }) => {
+    const asset = await addPhoto(page, "Detergent");
+    await openControlled(page);
+    const thumb = page.getByRole("button", { name: "Detergent: Show photo" });
+    await expect(thumb.locator("img")).toBeVisible({ timeout: 20_000 });
+    await expect.poll(async () => (await keptPhotos(page)).ids).toEqual([asset]);
+    // The snapshot the offline start opens from must already say the item has a photo.
+    await expect
+      .poll(() =>
+        page.evaluate(
+          (id) =>
+            new Promise<boolean>((resolve) => {
+              const open = indexedDB.open("plane-shopping");
+              open.addEventListener("error", () => resolve(false));
+              open.addEventListener("success", () => {
+                // Only the snapshot: the queue, stored earlier in the same place, names the photo too.
+                const snapshots = IDBKeyRange.bound("plane-shopping-snapshot:", "plane-shopping-snapshot:\uffff");
+                const all = open.result.transaction("kv", "readonly").objectStore("kv").getAll(snapshots);
+                all.addEventListener("success", () => {
+                  open.result.close();
+                  resolve(all.result.some((v) => String(v).includes(id)));
+                });
+              });
+            }),
+          asset
+        )
+      )
+      .toBe(true);
+    await context.setOffline(true);
+    await page.reload();
+    await expect(page.getByText(/No connection: this is the list from/)).toBeVisible();
+    await expect(thumb.locator("img")).toBeVisible();
+    await thumb.click();
+    const large = page.getByRole("dialog", { name: "Detergent" }).getByRole("img", { name: "Photo of Detergent" });
+    await expect(large).toBeVisible();
+    await expect.poll(() => large.evaluate((img: HTMLImageElement) => img.naturalWidth)).toBe(1200);
+    await page.getByRole("dialog").getByRole("button", { name: "Close" }).click();
+    await context.setOffline(false);
+    await page.reload();
+    await expect(thumb.locator("img")).toBeVisible();
+    await expect(page.getByText(/No connection/)).toHaveCount(0);
+    const other = await context.newPage();
+    await other.goto("/shopping/icon-192.png");
+    // Without the network: this session is not really signed out, so the page's next poll (20 s, or a focus) would
+    // start again as the same person and download the photo back.
+    await context.setOffline(true);
+    // What the main app's sign-out does first, in another tab; this page lets the photos go. (The second thing,
+    // deleting their database, has its own unit test: here it would hide what the page does.)
+    await other.evaluate(() => localStorage.removeItem("plane-shopping:user"));
+    await expect.poll(async () => (await keptPhotos(other)).ids).toEqual([]);
+    await expect(thumb.locator("img")).toHaveCount(0);
+    await context.setOffline(false);
+    await other.close();
   });
 
   test("offline, creating an item is refused with a clear message and nothing is queued", async ({ page, context }) => {

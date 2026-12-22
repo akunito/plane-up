@@ -621,6 +621,81 @@ select {
   text-align: center;
 }
 
+/* APLANE-84: a row with a photo. The thumbnail shows 38 px, the content height of a 46 px row, so the row grows no
+   taller; the padding makes its target 44 px and the margin gives that back to the row. Not a positioned box with an
+   ::after for the target: rows below the fold are painted again on every tap too, so each box here counts (2026-12-22,
+   500 photo rows, 4x CPU throttle: paint + pre-paint 75 ms a tap with ::after and an icon in every row, 59 ms with
+   this and icons only in rows seen, 21-27 ms without photos). */
+.thumb {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 44px;
+  height: 44px;
+  margin: -3px;
+  padding: 3px;
+  border: 0;
+  border-radius: 9px;
+  background: var(--bg-control) content-box;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+/* Sized here and not by its box: a portrait image would otherwise stand taller than the row. */
+.thumb img {
+  display: block;
+  width: 38px;
+  height: 38px;
+  border-radius: 6px;
+  object-fit: cover;
+}
+
+.row.big > .thumb {
+  width: 54px;
+  height: 54px;
+}
+
+.row.big > .thumb img {
+  width: 48px;
+  height: 48px;
+}
+
+/* The thumbnail's width would come out of the item name (what APLANE-85 had just given back), so these rows may wrap:
+   the name asks for the width of 15 letters, and when that does not fit beside the thumbnail and the rest, the rest
+   (badge, list name, stepper, button) goes to a second line and the name gets its room. Rows without a photo never
+   wrap. The 15 letters are real, unseen text and not a length in em: when the browser itself enlarges text
+   (text-size-adjust 200 %, measured in Chromium 2026-12-22), 8em stays 108 px and the letters grow. */
+.row.has-photo {
+  flex-wrap: wrap;
+  row-gap: 2px;
+}
+
+.row.has-photo > .grow {
+  flex: 1 1 min-content;
+}
+
+.row.has-photo .name::before {
+  content: "nnnnnnnnnnnnnnn";
+  display: block;
+  height: 0;
+  line-height: 0;
+  visibility: hidden;
+  white-space: nowrap;
+}
+
+/* On the second line: against the right edge, where the badges of the other rows are. */
+.row.has-photo > .badge,
+.row.has-photo > .secondary,
+.row.has-photo > .stepper {
+  margin-left: auto;
+}
+
+/* 60%: with the badge on the second line, never beside the name on a phone. */
+.row.has-photo > .sub.inline:not(.icon-only) {
+  flex: 1 1 60%;
+}
+
 .block {
   display: block;
 }
@@ -924,6 +999,16 @@ button.stepper-value {
   border: 1px solid var(--border);
   border-radius: 6px;
   background: var(--bg-raised);
+}
+
+.photo-large {
+  display: flex;
+  justify-content: center;
+  margin-bottom: 12px;
+}
+
+.photo-large .item-photo {
+  max-height: 65dvh;
 }
 
 /* A photo input is visually hidden inside its label: the label shows its keyboard focus (focus-visible: a tap

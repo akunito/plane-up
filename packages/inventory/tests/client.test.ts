@@ -173,6 +173,12 @@ describe("requestJson and the online-only writes", () => {
       "p",
       "l"
     );
-    expect(out).toEqual({ kind: "ok", items: [{ id: "a" }], open_orders: [{ id: "o" }] });
+    expect(out).toEqual({ kind: "ok", items: [{ id: "a" }], open_orders: [{ id: "o" }], complete: true });
+  });
+
+  it("an answer without items reads as an empty list and says it is not complete", async () => {
+    const read = (json: unknown) => fetchListItems(opts(recording(200, json)), "p", "l");
+    expect(await read({})).toEqual({ kind: "ok", items: [], open_orders: [], complete: false });
+    expect(await read({ items: [] })).toEqual({ kind: "ok", items: [], open_orders: [], complete: true });
   });
 });

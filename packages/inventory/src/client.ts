@@ -173,7 +173,9 @@ export async function fetchListItems(
   projectId: string,
   listId: string
 ): Promise<
-  { kind: "ok"; items: ItemState[]; open_orders: Record<string, unknown>[] } | Exclude<Delivery, { kind: "ok" }>
+  /** `complete`: the answer really held the items; without them `items` is empty and says nothing. */
+  | { kind: "ok"; items: ItemState[]; open_orders: Record<string, unknown>[]; complete: boolean }
+  | Exclude<Delivery, { kind: "ok" }>
 > {
   const out = await requestJson<{ items?: ItemState[]; open_orders?: Record<string, unknown>[] }>(
     opts,
@@ -181,7 +183,12 @@ export async function fetchListItems(
     `${project(opts, projectId)}/lists/${encodeURIComponent(listId)}/items/`
   );
   if (out.kind !== "ok") return out;
-  return { kind: "ok", items: out.body?.items ?? [], open_orders: out.body?.open_orders ?? [] };
+  return {
+    kind: "ok",
+    items: out.body?.items ?? [],
+    open_orders: out.body?.open_orders ?? [],
+    complete: Array.isArray(out.body?.items),
+  };
 }
 
 export interface Person {

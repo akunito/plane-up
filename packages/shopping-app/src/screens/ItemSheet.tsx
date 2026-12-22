@@ -5,11 +5,12 @@
 import { useEffect, useMemo, useState } from "react";
 import type { ChangeEvent } from "react";
 import type { HistoryEntry, Mode } from "@plane/inventory";
-import { fetchHistory, photoUrl, view } from "@plane/inventory";
+import { fetchHistory, view } from "@plane/inventory";
 import type { AppState } from "../controller";
 import { MODES, board, personName, shownQuantity } from "../model";
 import type { Key } from "../i18n";
 import { Ago, Dialog, Icon, LevelSwitch, NeededButton, NumberField, Stepper, parseIntStrict, useCtx } from "../ui";
+import { Photo } from "../photo-view";
 import { AudienceText, BoughtAgo, OrderDialog } from "./common";
 import { RecountDialog } from "./Inventory";
 
@@ -47,14 +48,10 @@ export function ItemSheet({ s, id }: { s: AppState; id: string }) {
   const [ordering, setOrdering] = useState(false);
   const [missing, setMissing] = useState(false);
   const [photoBusy, setPhotoBusy] = useState(false);
-  const [photoBroken, setPhotoBroken] = useState<string | null>(null);
   const [camera] = useState(touchScreen);
-  // A photo or a history that failed to load (offline: neither is cached) is tried again when the network returns.
+  // A history that failed to load (offline: it is not cached) is tried again when the network returns.
   useEffect(() => {
-    const retry = () => {
-      setPhotoBroken(null);
-      setHistoryTry((n) => n + 1);
-    };
+    const retry = () => setHistoryTry((n) => n + 1);
     window.addEventListener("online", retry);
     return () => window.removeEventListener("online", retry);
   }, []);
@@ -346,16 +343,8 @@ export function ItemSheet({ s, id }: { s: AppState; id: string }) {
         {text("barcode", "barcode", "text", { inputMode: "numeric", maxLength: 64 })}
         <div className="photo-field" data-photo={data.photo ? "yes" : "no"}>
           <span className="muted">{t("photo")}</span>
-          {data.photo && photoBroken === data.photo ? (
-            <p className="muted small">{t("photo_unavailable")}</p>
-          ) : data.photo ? (
-            <img
-              className="item-photo"
-              src={photoUrl(c.client(), data.project.id, id, data.photo)}
-              alt={t("photo_of", { item })}
-              // Offline (photos are never cached) or the storage link failed: say so instead of a broken icon.
-              onError={() => setPhotoBroken(data.photo ?? null)}
-            />
+          {data.photo ? (
+            <Photo key={data.photo} item={id} project={data.project.id} asset={data.photo} name={item} />
           ) : null}
           <div className="photo-actions">
             {/* Android's photo picker (Edge Canary 152, Android 15) offers no camera for accept=image/*: a capture

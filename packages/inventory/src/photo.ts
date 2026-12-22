@@ -46,6 +46,18 @@ function paint(
   g.drawImage(image, 0, 0, width, height);
 }
 
+/**
+ * More than 4 times smaller in one step, the canvas default ("low") may skip pixels. Every thumbnail of a full-size
+ * photo is, and so is an upload whose original is more than 4 times the size it is stored at.
+ */
+function smooth(
+  g: CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D | null,
+  image: ImageBitmap,
+  width: number
+) {
+  if (g && image.width > width * 4) g.imageSmoothingQuality = "high";
+}
+
 export const browserImageEnv: ImageEnv<ImageBitmap & Decoded> = {
   // from-image: phones store portrait shots as rotated landscape plus an EXIF flag, which the re-encode drops.
   // A browser that rejects the option still decodes without it (as stored: sideways when the phone rotated it
@@ -54,13 +66,17 @@ export const browserImageEnv: ImageEnv<ImageBitmap & Decoded> = {
   async encode(image, width, height, quality) {
     if (typeof OffscreenCanvas !== "undefined") {
       const canvas = new OffscreenCanvas(width, height);
-      paint(canvas.getContext("2d"), image, width, height);
+      const g = canvas.getContext("2d");
+      smooth(g, image, width);
+      paint(g, image, width, height);
       return canvas.convertToBlob({ type: PHOTO_TYPE, quality });
     }
     const canvas = document.createElement("canvas");
     canvas.width = width;
     canvas.height = height;
-    paint(canvas.getContext("2d"), image, width, height);
+    const g = canvas.getContext("2d");
+    smooth(g, image, width);
+    paint(g, image, width, height);
     return new Promise((resolve, reject) => {
       canvas.toBlob(
         (b) => {
@@ -95,12 +111,79 @@ export async function shrinkPhoto<D extends Decoded>(
   }
 }
 
+/** The rows' thumbnails (APLANE-84): 48 CSS px at 3x, cut square by the page, so the SHORT side is what counts. */
+export const THUMB_SHORT = 144;
+/** Bounds a panorama, which the short side alone would leave thousands of pixels long. */
+export const THUMB_LONG = 432;
+const THUMB_QUALITY = 0.7;
+
+export function thumbSize(width: number, height: number): { width: number; height: number } {
+  const scale = Math.min(1, THUMB_SHORT / Math.min(width, height), THUMB_LONG / Math.max(width, height));
+  return { width: Math.max(1, Math.round(width * scale)), height: Math.max(1, Math.round(height * scale)) };
+}
+
+/** Made on the device from the stored photo. Rejects when the image cannot be decoded. */
+export async function makeThumb<D extends Decoded>(photo: Blob, env: ImageEnv<D>): Promise<Blob> {
+  const image = await env.decode(photo);
+  try {
+    const { width, height } = thumbSize(image.width, image.height);
+    return await env.encode(image, width, height, THUMB_QUALITY);
+  } finally {
+    image.close();
+  }
+}
+
 const photoPath = (opts: ClientOptions, projectId: string, itemId: string) =>
   `workspaces/${encodeURIComponent(opts.slug)}/projects/${encodeURIComponent(projectId)}/inventory/items/${encodeURIComponent(itemId)}/photo/`;
 
 /** The <img> source of a confirmed photo: the server redirects to a short-lived storage URL. */
 export const photoUrl = (opts: ClientOptions, projectId: string, itemId: string, assetId: string) =>
   `${opts.base}/api/${photoPath(opts, projectId, itemId)}${encodeURIComponent(assetId)}/`;
+
+export type PhotoFetch =
+  | { kind: "ok"; photo: Blob }
+  /** The server says this person has no such photo (replaced, removed, no access): asking again will not help. */
+  | { kind: "gone" }
+  /** No network, signed out, a server or storage failure: worth another try later. */
+  | { kind: "failed" };
+
+/**
+ * The bytes of a confirmed photo. Always asked by its Plane address, never by a storage URL kept from before
+ * (those expire); no-store, so the HTTP cache keeps neither the redirect nor a second copy of the photo.
+ */
+export async function fetchPhoto(
+  opts: ClientOptions,
+  projectId: string,
+  itemId: string,
+  assetId: string,
+  signal?: AbortSignal
+): Promise<PhotoFetch> {
+  // By hand: AbortSignal.any is missing in browsers this app still opens in (Safari before 17.4), and there every
+  // photo would fail.
+  const stop = new AbortController();
+  const abort = () => stop.abort();
+  const timer = setTimeout(abort, 60_000);
+  if (signal?.aborted) abort();
+  signal?.addEventListener("abort", abort, { once: true });
+  try {
+    const res = await (opts.fetchImpl ?? fetch)(photoUrl(opts, projectId, itemId, assetId), {
+      credentials: "same-origin",
+      cache: "no-store",
+      signal: stop.signal,
+    });
+    // Storage answers a refused or expired link 403 too, after the redirect: only Plane's own answer is final.
+    if (!res.ok) return { kind: !res.redirected && (res.status === 403 || res.status === 404) ? "gone" : "failed" };
+    // A sign-in page or the main app's HTML can come with a 200.
+    if (!(res.headers.get("content-type") ?? "").startsWith("image/")) return { kind: "failed" };
+    const photo = await res.blob();
+    return photo.size > 0 ? { kind: "ok", photo } : { kind: "failed" };
+  } catch {
+    return { kind: "failed" };
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener("abort", abort);
+  }
+}
 
 interface Started {
   asset_id: string;

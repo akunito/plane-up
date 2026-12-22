@@ -93,10 +93,185 @@ const M = [
     "onClick={() => level !== l && onLevel(l)}",
     "onClick={() => onLevel(l)}",
   ],
+  // APLANE-84: photos on the device.
+  ["kept photos pass the cap", "src/photos.ts", "if (total <= cap) return out;", "return out;"],
+  ["the photo used last is evicted first", "src/photos.ts", "(a, b) => a.used - b.used", "(a, b) => b.used - a.used"],
+  ["looking at a photo does not count as use", "src/photos.ts", "this.touched.add(asset);", ""],
+  [
+    "a replaced or removed photo stays on the device",
+    "src/photos.ts",
+    "now ? now.data.photo !== asset : item in before",
+    "!now && item in before",
+  ],
+  [
+    "a deleted item's photo stays on the device",
+    "src/photos.ts",
+    "now ? now.data.photo !== asset : item in before",
+    "now && now.data.photo !== asset",
+  ],
+  [
+    "photos stay after a sign-out the app sees",
+    "src/controller.ts",
+    "this.openedOffline = true;\n    this.photos.forget();",
+    "this.openedOffline = true;",
+  ],
+  [
+    "photos stay after a sign-out while the app was closed",
+    "src/controller.ts",
+    'if (!prefs.get("user")) this.photos.forget();',
+    "",
+  ],
+  [
+    "a failed photo is asked for on every refresh",
+    "src/photos.ts",
+    "return !f || f.project !== project || this.deps.now() >= f.retryAt;",
+    // Not "return true": that asks again at once, for ever, and the run hangs instead of failing.
+    "return !f || f.project !== project || this.deps.now() >= f.retryAt - RETRY_MS + 1;",
+  ],
+  [
+    "a refused photo is asked for like a failed one",
+    "src/photos.ts",
+    'out.kind === "gone" ? RETRY_MAX_MS',
+    "false ? RETRY_MAX_MS",
+  ],
+  ["every photo on screen downloads at once", "src/photos.ts", "if (this.active >= PARALLEL) return;", ""],
+  [
+    "a kept thumbnail is downloaded again",
+    "src/photos.ts",
+    "if (this.index.has(ref.asset)) void this.showStored(ref);",
+    "if (false) void this.showStored(ref);",
+  ],
+  ["an uploaded photo is downloaded back", "src/controller.ts", "if (asset && this.store === target)", "if (false)"],
+  // The audit of APLANE-84.
+  [
+    "M1 someone else's photos stay when the start ends early",
+    "src/controller.ts",
+    "if (this.confirmedUser) this.photosOnlyOf(this.confirmedUser);",
+    "",
+  ],
+  [
+    "M2 M3 a photo its item loses while the thumbnail is made is stored",
+    "src/photos.ts",
+    "const over = () => gen !== this.gen || this.isStale(ref);",
+    "const over = () => gen !== this.gen;",
+  ],
+  [
+    "M2 a photo of an item deleted while the app was closed stays after its list is loaded",
+    "src/controller.ts",
+    "if (out.complete) this.photos.listed(listId, new Set(payloads.map((p) => p.id)));",
+    "",
+  ],
+  [
+    "M2 a photo of an item newer than its list's answer goes",
+    "src/photos.ts",
+    "!items.has(e.item) && !this.deps.item(e.item)",
+    "!items.has(e.item)",
+  ],
+  [
+    "M2 photos of a list lost stay",
+    "src/controller.ts",
+    "this.photos.lists(new Set(lists.body.lists.map((l) => l.id)));",
+    "",
+  ],
+  ["L1 opening a photo renders the list", "src/app.tsx", "memo(function Root() {", "((f) => f)(function Root() {"],
+  [
+    "L2 a replaced photo's object URL is kept",
+    "src/photos.ts",
+    "for (const [asset, { item }] of this.urls) if (stale(asset, item)) out.add(asset);",
+    "",
+  ],
+  [
+    "L3 an upload waits for the photo store",
+    "src/controller.ts",
+    "if (asset && this.store === target) this.photos.seed({ item: itemId, project: projectId, asset }, shrunk);",
+    "if (asset && this.store === target) await this.photos.full({ item: itemId, project: projectId, asset });",
+  ],
+  [
+    "N1 photos: a stale download blocks its photo for an hour",
+    "src/photos.ts",
+    "    if (this.isStale(ref)) return null;\n    if (out.kind",
+    "    if (this.isStale(ref)) {\n      this.fail(ref, RETRY_MAX_MS);\n      return null;\n    }\n    if (out.kind",
+  ],
+  [
+    "N1 photos: a download stopped as stale counts as a failure",
+    "src/photos.ts",
+    "if (!d.stopped) this.fail(",
+    "this.fail(",
+  ],
+  [
+    "N1 photos: a stale thumbnail is asked for in a loop",
+    "src/photos.ts",
+    "      if (this.isStale(ref)) continue;\n",
+    "",
+  ],
+  [
+    "N1 photos: an item that is gone counts as never loaded",
+    "src/photos.ts",
+    "now.photo !== ref.asset : this.gone.has(ref.item)",
+    "now.photo !== ref.asset : false",
+  ],
+  [
+    "N1 photos: an upload is not kept while it looks stale",
+    "src/photos.ts",
+    "for (const { ref } of this.seeds.values()) if (!this.isStale(ref)) void this.download(ref);",
+    "for (const { ref } of this.seeds.values())\n        if (this.isStale(ref)) this.seeds.delete(ref.asset);\n        else void this.download(ref);",
+  ],
+  [
+    "N1 photos: a 404 at an item's old project holds up its new address",
+    "src/photos.ts",
+    "f.project !== project || ",
+    "",
+  ],
+  ["N2 photos: a list answered without its items deletes them", "src/controller.ts", "if (out.complete) this", "this"],
+  [
+    "N2 photos: the new list of an item is not written",
+    "src/photos.ts",
+    "void this.deps.db.update(this.owner, [asset], { list }).catch(() => undefined);",
+    "",
+  ],
+  [
+    "L4 photos: a store emptied by another tab is not claimed again",
+    "src/photos.ts",
+    "await (this.reclaimed ??= this.reclaim())",
+    "false",
+  ],
+  [
+    "L4 photos: two tabs take the store from each other for ever",
+    "src/photos.ts",
+    "await (this.reclaimed ??= this.reclaim())",
+    "await this.reclaim()",
+  ],
+  [
+    "L4 photos: the store is claimed again for someone who signed out",
+    "src/photos.ts",
+    "if (!owner || !this.deps.current(owner)) return false;",
+    "if (!owner) return false;",
+  ],
+  [
+    "L5 photos: downloads go on after a sign-out",
+    "src/photos.ts",
+    "d.stop.abort();\n    // The aborted",
+    "d;\n    // The aborted",
+  ],
+  ["L5 photos: aborted downloads keep their places", "src/photos.ts", "    this.active = 0;\n", ""],
+  [
+    "L7 a photo without a thumbnail does not open",
+    "src/photos.ts",
+    "else this.fail(ref);\n",
+    "else {\n      this.fail(ref);\n      return null;\n    }\n",
+  ],
+  [
+    "a row without a photo changes",
+    "src/screens/ToBuy.tsx",
+    'row.data.photo ? "row has-photo" : "row"} data',
+    '"row has-photo"} data',
+  ],
 ];
 
+// ONLY=photo runs the entries whose name or file contains it.
+const run = M.filter(([name, path]) => !process.env.ONLY || `${name} ${path}`.includes(process.env.ONLY));
 let failed = 0;
-for (const [name, path, from, to] of M) {
+for (const [name, path, from, to] of run) {
   const source = readFileSync(path, "utf8");
   if (source.split(from).length !== 2) {
     console.log(`NOT APPLIED  ${name}`);
@@ -104,18 +279,24 @@ for (const [name, path, from, to] of M) {
     continue;
   }
   writeFileSync(path, source.replace(from, to));
-  let caught = false;
+  let caught = "";
   try {
     execFileSync(process.execPath, [process.env.VITEST_BIN ?? "node_modules/vitest/vitest.mjs", "run"], {
-      stdio: "ignore",
+      stdio: "pipe",
+      // A mutation can make a loop that never yields.
+      timeout: 180_000,
     });
-  } catch {
-    caught = true;
+  } catch (e) {
+    // oxlint-disable-next-line no-control-regex -- the colours
+    const out = `${e.stdout}${e.stderr}`.replace(/\x1b\[[0-9;]*m/g, "");
+    caught =
+      [...new Set([...out.matchAll(/^ *FAIL +(.*)$/gm)].map((m) => m[1]))].join("\n            red: ") ||
+      "(the run failed without naming a test)";
   } finally {
     writeFileSync(path, source);
   }
-  console.log(`${caught ? "caught      " : "NOT CAUGHT  "}${name}`);
+  console.log(caught ? `caught      ${name}\n            red: ${caught}` : `NOT CAUGHT  ${name}`);
   if (!caught) failed++;
 }
-console.log(`${M.length - failed}/${M.length} caught`);
+console.log(`${run.length - failed}/${run.length} caught`);
 process.exit(failed ? 1 : 0);

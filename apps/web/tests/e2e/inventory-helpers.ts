@@ -15,6 +15,7 @@ export type Item = {
   rev: number;
   mode: string;
   project: { id: string };
+  list: { id: string };
   needed: boolean;
   level: string | null;
   quantity: number | null;
@@ -30,6 +31,107 @@ export async function item(page: Page, name: string): Promise<Item> {
   expect(found, `item ${name}`).toBeTruthy();
   return found!;
 }
+
+const photoPath = (i: Item) => `/api/workspaces/qa-inv/projects/${i.project.id}/inventory/items/${i.id}/photo/`;
+export const photoAddress = (i: Item) => `${photoPath(i)}${i.photo}/`;
+
+/**
+ * Gives an item a photo as another phone would: through the API and storage, so the page under test has to download
+ * it. The same picture every time (1200 x 1600, a green half and a white half), for the visual baselines. Answers its
+ * asset id. Only items whose photo restoreSeed removes (Salt, Detergent).
+ */
+export async function addPhoto(page: Page, name: "Salt" | "Detergent"): Promise<string> {
+  const target = await item(page, name);
+  const base64 = await page.evaluate(() => {
+    const canvas = document.createElement("canvas");
+    canvas.width = 1200;
+    canvas.height = 1600;
+    const g = canvas.getContext("2d")!;
+    g.fillStyle = "#fff";
+    g.fillRect(0, 0, 1200, 1600);
+    g.fillStyle = "#3a3";
+    g.fillRect(0, 0, 600, 1600);
+    return canvas.toDataURL("image/jpeg", 0.8).split(",")[1]!;
+  });
+  const buffer = Buffer.from(base64, "base64");
+  const started = await apiPost(page, photoPath(target), { type: "image/jpeg", size: buffer.length });
+  expect(started.ok(), `photo start: ${started.status()}`).toBeTruthy();
+  const { asset_id, upload_data } = (await started.json()) as {
+    asset_id: string;
+    upload_data: { url: string; fields: Record<string, string> };
+  };
+  const stored = await page.request.post(upload_data.url, {
+    multipart: { ...upload_data.fields, file: { name: "photo.jpg", mimeType: "image/jpeg", buffer } },
+  });
+  expect(stored.ok(), `photo storage: ${stored.status()}`).toBeTruthy();
+  const confirmed = await apiPatch(page, `${photoPath(target)}${asset_id}/`, {});
+  expect(confirmed.ok(), `photo confirm: ${confirmed.status()}`).toBeTruthy();
+  return asset_id;
+}
+
+/** What the device keeps of photos (APLANE-84): whose, asset ids, bytes, and the ids that have both images stored. */
+export const keptPhotos = (page: Page) =>
+  page.evaluate(
+    () =>
+      new Promise<{ owner: string | null; ids: string[]; bytes: number; blobs: string[] }>((resolve) => {
+        const nothing = { owner: null, ids: [], bytes: 0, blobs: [] };
+        const open = indexedDB.open("plane-shopping-photos");
+        // Opened before the app made it: never leave an empty database of version 1 behind, the app would keep it.
+        open.addEventListener("upgradeneeded", () => open.transaction!.abort());
+        open.addEventListener("error", () => resolve(nothing));
+        open.addEventListener("success", () => {
+          const tx = open.result.transaction(["owner", "meta", "blobs"], "readonly");
+          const owner = tx.objectStore("owner").get("owner");
+          const all = tx.objectStore("meta").getAll();
+          const keys = tx.objectStore("blobs").getAllKeys();
+          tx.addEventListener("complete", () => {
+            const metas = all.result as { id: string; size: number }[];
+            const stored = new Set(keys.result.map(String));
+            const ids = [...new Set([...stored].map((k) => k.split(":")[0]!))];
+            open.result.close();
+            resolve({
+              owner: (owner.result as string | undefined) ?? null,
+              ids: metas.map((m) => m.id),
+              bytes: metas.reduce((n, m) => n + m.size, 0),
+              blobs: ids.filter((id) => stored.has(`${id}:full`) && stored.has(`${id}:thumb`)),
+            });
+          });
+        });
+      })
+  );
+
+/**
+ * Puts photos in the device's store as an earlier visit would have left them, for `owner` ("user:workspace"): what
+ * the app then does with them runs through its real IndexedDB code. The app must have opened the store before (it
+ * makes the tables). `size` is what the entry claims, not real bytes: the cap goes by it.
+ */
+export const plantPhotos = (
+  page: Page,
+  owner: string,
+  metas: { id: string; item: string; list: string; size: number; used: number }[]
+) =>
+  page.evaluate(
+    ([who, entries]) =>
+      new Promise<void>((resolve, reject) => {
+        const open = indexedDB.open("plane-shopping-photos");
+        open.addEventListener("error", () => reject(open.error));
+        open.addEventListener("success", () => {
+          const tx = open.result.transaction(["owner", "meta", "blobs"], "readwrite");
+          for (const store of ["owner", "meta", "blobs"]) tx.objectStore(store).clear();
+          tx.objectStore("owner").put(who, "owner");
+          for (const m of entries) {
+            tx.objectStore("meta").put(m, m.id);
+            for (const kind of ["full", "thumb"]) tx.objectStore("blobs").put(new Blob(["x"]), `${m.id}:${kind}`);
+          }
+          tx.addEventListener("complete", () => {
+            open.result.close();
+            resolve();
+          });
+          tx.addEventListener("abort", () => reject(tx.error));
+        });
+      }),
+    [owner, metas] as const
+  );
 
 /** A server value, polled: a single read can reach the server before the tap was applied. */
 export const server = (page: Page, name: string, field: keyof Item) =>

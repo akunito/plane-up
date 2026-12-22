@@ -7,11 +7,13 @@ import { App } from "../src/app";
 import { leave } from "../src/screens/Nav";
 import { nameKey } from "../src/screens/ToBuy";
 import { Controller, DONE_RESET_MS } from "../src/controller";
+import { memoryPhotos } from "../src/photos";
 import { memoryStore } from "../src/store";
 import type { AppStore } from "../src/store";
 import type { ImageEnv } from "@plane/inventory";
 import { BABY, BO, FakeApi, GROCERIES, ME, STORAGE, SUPPLEMENTS, state, uid } from "./fake-api";
 import type { Data } from "./fake-api";
+import { fakeObjectUrls } from "./object-urls";
 import type { ItemState } from "@plane/inventory";
 
 const MILK = uid();
@@ -63,12 +65,15 @@ async function boot(items = catalog(), hash = "#/", now?: () => number, setup?: 
   window.location.hash = hash;
   api = new FakeApi(items);
   setup?.(api);
+  // This test's own: a request an earlier test's app sends late must not count as this one's (it did, under load).
+  const mine = api;
   controller = new Controller({
     base: "",
-    fetchImpl: (input, init) => api.fetch(input, init),
+    fetchImpl: (input, init) => mine.fetch(input, init),
     lock: makeLock(undefined),
     openStore: async (userId) => memoryStore(createQueue(userId, newUuid())),
     imageEnv: fakeImages,
+    photoDb: memoryPhotos(),
     ...(now ? { now } : {}),
   });
   await controller.start();
@@ -92,6 +97,7 @@ async function go(hash: string) {
 
 beforeEach(() => {
   localStorage.clear();
+  fakeObjectUrls();
 });
 
 afterEach(() => {
@@ -763,9 +769,7 @@ describe("item sheet", () => {
     const img = (await screen.findByAltText("Photo of Salt")) as HTMLImageElement;
     const confirmed = api.calls.find((c) => c.method === "PATCH" && c.path.includes("/photo/"))!;
     const assetId = confirmed.path.match(/\/photo\/([^/]+)\/$/)![1];
-    expect(img.getAttribute("src")).toMatch(
-      new RegExp(`^/api/workspaces/home/projects/[^/]+/inventory/items/${SALT}/photo/${assetId}/$`)
-    );
+    expect(img.dataset.asset).toBe(assetId);
     expect(api.calls.filter((c) => c.path.includes("/photo/") || c.path === STORAGE).map((c) => c.method)).toEqual([
       "POST",
       "POST",
@@ -866,9 +870,10 @@ describe("phase 9 device review", () => {
   async function bootWith(openStore: (userId: string) => Promise<AppStore>, hash = "#/", now?: () => number) {
     window.location.hash = hash;
     api = new FakeApi(catalog());
+    const mine = api;
     controller = new Controller({
       base: "",
-      fetchImpl: (input, init) => api.fetch(input, init),
+      fetchImpl: (input, init) => mine.fetch(input, init),
       lock: makeLock(undefined),
       openStore,
       ...(now ? { now } : {}),

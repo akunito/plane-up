@@ -8,6 +8,7 @@ import { shortDate } from "../i18n";
 import type { Key } from "../i18n";
 import { prefs } from "../store";
 import { Ago, Icon, Rich, StateBadge, useCtx, useTick } from "../ui";
+import { Thumb } from "../photo-view";
 import { ArrivalDialog, BottomBar, OrderDialog, QueueStatus, Tabs, WorkspacePicker } from "./common";
 
 const GROUPINGS: readonly Grouping[] = ["category", "store", "list", "urgency"];
@@ -78,7 +79,13 @@ export function ToBuy({ s }: { s: AppState }) {
   const done = filter ? b.done.filter((r) => r.data.list.id === filter) : b.done;
   const onTheWay = filter ? b.onTheWay.filter((o) => o.row?.data.list.id === filter) : b.onTheWay;
   const labelled = useMemo(
-    () => listLabelled(rows, onTheWay.map((o) => o.row), !!filter, grouping),
+    () =>
+      listLabelled(
+        rows,
+        onTheWay.map((o) => o.row),
+        !!filter,
+        grouping
+      ),
     [rows, onTheWay, filter, grouping]
   );
 
@@ -124,7 +131,7 @@ export function ToBuy({ s }: { s: AppState }) {
             <h2 className="group">{groupLabel(t, grouping, g.label)}</h2>
             {g.rows.map((row) =>
               row.data.buy_online ? (
-                <div className="row" key={row.id} data-item={row.id}>
+                <div className={row.data.photo ? "row has-photo" : "row"} key={row.id} data-item={row.id}>
                   <span className="lead muted">{Icon.external()}</span>
                   <div className="grow">
                     <a href={`#/item/${row.id}`} className="name block">
@@ -147,6 +154,7 @@ export function ToBuy({ s }: { s: AppState }) {
                       </span>
                     ) : null}
                   </div>
+                  <RowPhoto row={row} />
                   <button
                     type="button"
                     className="secondary"
@@ -230,6 +238,12 @@ export function ToBuy({ s }: { s: AppState }) {
   );
 }
 
+/** Nothing at all for an item without a photo: its row stays exactly as it was. */
+export function RowPhoto({ row }: { row: Row }) {
+  const { id, data } = row;
+  return data.photo ? <Thumb item={id} project={data.project.id} asset={data.photo} name={data.name} /> : null;
+}
+
 function ToBuyRow({ row, listName }: { row: Row; listName: boolean }) {
   const { c, t } = useCtx();
   const item = row.data.name;
@@ -243,7 +257,7 @@ function ToBuyRow({ row, listName }: { row: Row; listName: boolean }) {
     </span>
   ) : null;
   return (
-    <label className="row" data-item={row.id}>
+    <label className={row.data.photo ? "row has-photo" : "row"} data-item={row.id}>
       <input
         type="checkbox"
         className="tick"
@@ -255,13 +269,14 @@ function ToBuyRow({ row, listName }: { row: Row; listName: boolean }) {
         {item}
         {row.quantity > 1 ? <span className="muted"> ×{row.quantity}</span> : null}
       </span>
+      <RowPhoto row={row} />
       {listName ? (
         <span className="sub inline">
           {row.data.list.name}
           {pin}
         </span>
       ) : pinned ? (
-        <span className="sub inline icon-only">{pin}</span>
+        <span className="sub icon-only inline">{pin}</span>
       ) : null}
       <StateBadge state={row.state} />
     </label>

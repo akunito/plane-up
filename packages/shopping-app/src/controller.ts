@@ -61,6 +61,8 @@ import {
 import type { Lock } from "@plane/inventory";
 import type { AppStore, Snapshot, SnapshotStore } from "./store";
 import { discardStored, idbSnapshots, idbStore, memoryStore, prefs, StoredQueueError } from "./store";
+import type { PhotoDb } from "./photos";
+import { Photos, devicePhotos } from "./photos";
 import type { Grouping, ItemData, Known, Order } from "./model";
 import { dropMissingFromList, mergeFetched, mergeSnapshot } from "./model";
 
@@ -145,6 +147,10 @@ export interface Deps {
   onQueued?: () => void;
   /** Decoding and re-encoding a photo; the browser's canvas by default (tests pass a fake). */
   imageEnv?: ImageEnv;
+  /** Where photos are kept on the device (APLANE-84); defaults to IndexedDB. */
+  photoDb?: PhotoDb;
+  /** Bytes the kept photos may take. */
+  photoCap?: number;
 }
 
 type Listener = () => void;
@@ -184,12 +190,27 @@ export class Controller {
   private restarting: Promise<void> | null = null;
   /** Who the server said is signed in during this start (settings, then lists); null before it answered. */
   private confirmedUser: string | null = null;
+  /** The photos kept on this device. Not in AppState: a thumbnail arriving must not render the whole list. */
+  readonly photos: Photos;
 
   constructor(private readonly deps: Deps) {
     this.now = deps.now ?? Date.now;
     this.lock = deps.lock;
     this.imageEnv = deps.imageEnv ?? (browserImageEnv as ImageEnv);
     this.snapshots = deps.snapshots ?? safeSnapshots();
+    this.photos = new Photos({
+      db: deps.photoDb ?? devicePhotos(),
+      client: () => this.client(),
+      mayFetch: () => !this.openedOffline && this.ownsStore(),
+      current: (owner) => owner === `${prefs.get("user")}:${this.state.slug}`,
+      item: (id) => {
+        const data = this.state.known[id]?.data;
+        return data && { photo: data.photo ?? null, list: data.list.id };
+      },
+      imageEnv: this.imageEnv,
+      now: this.now,
+      ...(deps.photoCap !== undefined ? { cap: deps.photoCap } : {}),
+    });
     this.state = {
       phase: "loading",
       slug: deps.slug ?? "",
@@ -235,6 +256,8 @@ export class Controller {
   // ---------------------------------------------------------------- start
 
   async start(): Promise<void> {
+    // The main app's sign-out clears the last user while this app is closed: their photos go now.
+    if (!prefs.get("user")) this.photos.forget();
     try {
       await this.startOnce();
     } catch {
@@ -262,6 +285,7 @@ export class Controller {
     // From here an offline fallback may open only this person's snapshot (phase 6 audit: a person who had
     // just signed in, then lost the network, was shown the previous person's lists and queue).
     this.confirmedUser = settings.body.id ?? null;
+    if (this.confirmedUser) this.photosOnlyOf(this.confirmedUser);
     const workspaces = await requestJson<{ slug: string; name: string; role?: number }[]>(
       client,
       "GET",
@@ -325,22 +349,32 @@ export class Controller {
     await this.start();
   }
 
+  /** Someone else than the last person is signed in: whatever this start ends on, the last one's photos go. */
+  private photosOnlyOf(userId: string): void {
+    if (prefs.get("user") !== userId) this.photos.forget();
+  }
+
   private async openWorkspace(): Promise<void> {
     const lists = await fetchLists(this.client());
     // 403: a workspace guest, or not a member (guests have no access to inventory, brief).
-    if (lists.kind === "refused" && lists.status === 403) return this.leave({ phase: "no_access" });
+    if (lists.kind === "refused" && lists.status === 403) {
+      this.photos.forget();
+      return this.leave({ phase: "no_access" });
+    }
     if (lists.kind === "failed" && (lists.failure === "signed_out_app" || lists.failure === "signed_out_proxy"))
       return this.signedOut(lists.failure);
     if (lists.kind !== "ok") {
       if (lists.kind === "failed" && (await this.openOffline(lists.failure))) return;
       return this.leave({ phase: "error", connection: lists.kind === "failed" ? lists.failure : "refused" });
     }
+    this.photosOnlyOf(lists.body.me.id);
     prefs.set("slug", this.state.slug);
     // Who used this device last: an offline start opens their snapshot and queue (and only theirs).
     prefs.set("user", lists.body.me.id);
     this.confirmedUser = lists.body.me.id;
     if (lists.body.lists.length === 0) {
       this.openedOffline = false;
+      this.photos.forget();
       return this.leave({ phase: "no_inventory", lists: lists.body });
     }
     const key = `${lists.body.me.id}:${this.state.slug}`;
@@ -378,6 +412,9 @@ export class Controller {
     if (queue.failure?.kind === "refused" && queue.failure.error === "wrong_user")
       queue = await this.updateQueue(retryNow, this.store);
     this.set({ lists: lists.body, queue });
+    // Also when the store was already open: a sign-out seen meanwhile (forgetPerson) let the photos go.
+    this.photos.open(key);
+    this.photos.lists(new Set(lists.body.lists.map((l) => l.id)));
     // The store is now the confirmed person's: sending, refreshing and saving the snapshot are safe again.
     // Not earlier (phase 6 audit): a tap or poll while the start ran sent the snapshot's queue with the
     // session of whoever is signed in now, and saved their lists under the previous person's key.
@@ -418,6 +455,7 @@ export class Controller {
       }
       this.store = store;
       this.storeKey = key;
+      this.photos.open(key);
       if (store.volatile) this.set({ storageProblem: "volatile" });
     } catch (error) {
       if (error instanceof StoredQueueError) {
@@ -467,6 +505,7 @@ export class Controller {
     prefs.set("user", null);
     this.confirmedUser = null;
     this.openedOffline = true;
+    this.photos.forget();
   }
 
   /** A start or switch that ended on another screen: no queue is open for it (see ownsStore). */
@@ -603,11 +642,12 @@ export class Controller {
     await this.updateQueue((s) => refreshed(s, payloads), target);
     if (this.store !== target) return;
     this.set({
-      known: this.alive(mergeSnapshot(this.state.known, payloads, startedAt, revsAtStart)),
+      known: this.learned(mergeSnapshot(this.state.known, payloads, startedAt, revsAtStart)),
       orders: out.list.on_the_way as unknown as Order[],
       covered,
       connection: null,
     });
+    this.photos.retry();
     await Promise.all([...this.watched].map((id) => this.loadList(id)));
     this.saveSnapshot();
   }
@@ -637,12 +677,14 @@ export class Controller {
     const orders = new Map(this.state.orders.map((o) => [o.id, o]));
     for (const o of out.open_orders as unknown as Order[]) orders.set(o.id, o);
     this.set({
-      known: this.alive(
+      known: this.learned(
         dropMissingFromList(mergeFetched(this.state.known, payloads, startedAt), listId, payloads, startedAt)
       ),
       orders: [...orders.values()],
       connection: null,
     });
+    // An answer without its items reads as an empty list on screen; it is no proof that they were deleted.
+    if (out.complete) this.photos.listed(listId, new Set(payloads.map((p) => p.id)));
     this.saveSnapshot();
   }
 
@@ -663,7 +705,7 @@ export class Controller {
     const payloads = out.body.items as unknown as ItemData[];
     await this.updateQueue((s) => refreshed(s, payloads), target);
     if (this.store !== target) return null;
-    this.set({ known: this.alive(mergeFetched(this.state.known, payloads, startedAt)), connection: null });
+    this.set({ known: this.learned(mergeFetched(this.state.known, payloads, startedAt)), connection: null });
     return { ids: payloads.map((p) => p.id), categories: out.body.categories, stores: out.body.stores };
   }
 
@@ -956,10 +998,17 @@ export class Controller {
     if (out.kind === "refused" && out.status !== 404) return { ok: false, error: out.error };
     this.deleted.add(itemId);
     if (this.store !== target) return { ok: true }; // a workspace switch meanwhile: the next load reads the server
-    this.set({ known: this.alive(this.state.known) });
+    this.set({ known: this.learned(this.state.known) });
     this.saveSnapshot();
     void this.refresh();
     return { ok: true };
+  }
+
+  /** What a server answer leaves known, and the photos it makes stale let go. */
+  private learned(known: Record<string, Known>): Record<string, Known> {
+    const next = this.alive(known);
+    this.photos.reconcile(this.state.known, next);
+    return next;
   }
 
   private alive(known: Record<string, Known>): Record<string, Known> {
@@ -975,6 +1024,7 @@ export class Controller {
 
   /** The item's photo (APLANE-66): shrunk on the device, then uploaded; online only, like every data edit. */
   async setPhoto(itemId: string, file: Blob): Promise<{ ok: true } | { ok: false; error: string }> {
+    const target = this.store;
     return this.photoEdit(itemId, async (projectId, confirming) => {
       let shrunk: Blob | null;
       try {
@@ -983,7 +1033,11 @@ export class Controller {
         return { kind: "refused", status: 0, error: "photo_unreadable" };
       }
       if (!shrunk) return { kind: "refused", status: 0, error: "too_large" };
-      return uploadPhoto<ItemData>(this.client(), projectId, itemId, shrunk, confirming);
+      const out = await uploadPhoto<ItemData>(this.client(), projectId, itemId, shrunk, confirming);
+      const asset = out.kind === "ok" ? out.body.photo : null;
+      // Stored once the item is known to have it (Photos.settle); the upload does not wait for that.
+      if (asset && this.store === target) this.photos.seed({ item: itemId, project: projectId, asset }, shrunk);
+      return out;
     });
   }
 
@@ -1026,7 +1080,7 @@ export class Controller {
     if (!target || this.store !== target || this.openedOffline || !this.ownsStore()) return; // a switch meanwhile
     await this.updateQueue((s) => refreshed(s, payloads), target);
     if (this.store !== target) return;
-    this.set({ known: this.alive(mergeFetched(this.state.known, payloads, startedAt)) });
+    this.set({ known: this.learned(mergeFetched(this.state.known, payloads, startedAt)) });
     this.saveSnapshot();
   }
 
@@ -1054,6 +1108,7 @@ export class Controller {
       void this.flush();
     };
     const onOnline = () => {
+      this.photos.online();
       void this.retry();
       void this.refresh(); // reconnect is a polling point even with nothing queued
     };

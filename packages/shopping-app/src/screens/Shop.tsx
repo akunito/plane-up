@@ -7,7 +7,7 @@ import type { Row } from "../model";
 import { board, group } from "../model";
 import { Icon, Stepper, useCtx, useTick } from "../ui";
 import { QueueStatus } from "./common";
-import { DoneSection, groupLabel, tickArgs } from "./ToBuy";
+import { DoneSection, RowPhoto, groupLabel, tickArgs } from "./ToBuy";
 
 export function Shop({ s }: { s: AppState }) {
   const { c, t } = useCtx();
@@ -89,7 +89,7 @@ function ShopRow({ row }: { row: Row }) {
         ? "warn-text"
         : "muted";
   return (
-    <div className="row big" data-item={row.id}>
+    <div className={row.data.photo ? "row big has-photo" : "row big"} data-item={row.id}>
       <label className="tick-label grow">
         <input
           type="checkbox"
@@ -108,6 +108,7 @@ function ShopRow({ row }: { row: Row }) {
           <span className={`sub block ${tone}`}>{sub}</span>
         </span>
       </label>
+      <RowPhoto row={row} />
       {row.state.mode === "units" ? (
         <Stepper
           item={item}

@@ -2,7 +2,7 @@
 // the three languages (plan, phase 4 tests).
 
 import { act, cleanup, render } from "@testing-library/react";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createQueue, makeLock, newUuid } from "@plane/inventory";
 import { App } from "../src/app";
 import { Controller } from "../src/controller";
@@ -10,10 +10,12 @@ import { DICTIONARIES, ago, pickLocale } from "../src/i18n";
 import type { Locale } from "../src/i18n";
 import { memoryStore } from "../src/store";
 import { BABY, FakeApi, GROCERIES, SUPPLEMENTS, state, uid } from "./fake-api";
+import { fakeObjectUrls } from "./object-urls";
 
 const LOCALES: Locale[] = ["en", "es", "pl"];
 const placeholders = (s: string) => [...s.matchAll(/\{(\w+)\}/g)].map((m) => m[1]).toSorted();
 
+beforeEach(() => void fakeObjectUrls());
 afterEach(() => cleanup());
 
 describe("dictionaries", () => {
@@ -51,7 +53,7 @@ describe("every screen in every language", () => {
         const id = uid();
         const api = new FakeApi([
           { state: state(id, "units", { quantity: -1, min_quantity: 2 }), data: { name: "Wipes", list: BABY } },
-          { state: state(uid(), "level", { level: "out" }), data: { name: "Soap", list: GROCERIES } },
+          { state: state(uid(), "level", { level: "out" }), data: { name: "Soap", list: GROCERIES, photo: uid("9") } },
           { state: state(uid(), "pinned"), data: { name: "Bread", list: GROCERIES } },
           {
             state: state(uid(), "on_demand", { needed: true }),

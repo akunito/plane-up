@@ -130,6 +130,7 @@ export const es: Dictionary = {
   barcode: "Código de barras",
   photo: "Foto",
   photo_of: "Foto de {item}",
+  photo_show: "Ver foto",
   photo_add: "Añadir foto",
   photo_replace: "Cambiar foto",
   photo_take: "Hacer foto",

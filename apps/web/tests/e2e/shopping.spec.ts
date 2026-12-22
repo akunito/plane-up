@@ -16,9 +16,30 @@ import fs from "node:fs";
 import path from "node:path";
 import type { Locator, Page } from "@playwright/test";
 import { apiDelete, apiPost, authFile, expect, expectNoHorizontalOverflow, SCREENSHOT_STYLE, test } from "./helpers";
-import { INV, contextFor, item, restoreSeed, server } from "./inventory-helpers";
+import {
+  INV,
+  addPhoto,
+  contextFor,
+  item,
+  keptPhotos,
+  photoAddress,
+  plantPhotos,
+  restoreSeed,
+  server,
+} from "./inventory-helpers";
 
 const items = INV?.inventory.items ?? {};
+
+/** A stored photo of an item no list has. */
+const planted = (id: string, list: string, size: number, used: number) => ({
+  id,
+  item: `item-${id}`,
+  list,
+  size,
+  used,
+});
+
+const natural = (img: HTMLImageElement) => `${img.naturalWidth}x${img.naturalHeight}`;
 
 /** Open the app and wait until it is ready (the loading, error and signed-out screens carry data-phase). */
 async function open(page: Page, hash = "#/") {
@@ -339,7 +360,7 @@ test.describe("shopping app @shopping", () => {
     });
     const photo = page.getByRole("img", { name: "Photo of Salt" });
     await expect(photo).toBeVisible({ timeout: 20_000 });
-    // Loaded through the redirect to storage, shrunk and upright.
+    // Shrunk and upright: the copy this device kept of what it uploaded (APLANE-84); the stored one is read below.
     await expect
       .poll(
         () =>
@@ -350,21 +371,145 @@ test.describe("shopping app @shopping", () => {
     await expect(page.getByText("Saved.")).toBeVisible();
     await server(page, "Salt", "photo").toEqual(expect.stringMatching(/^[0-9a-f-]{36}$/));
     // A workspace guest cannot read it, not even with its address.
-    const src = await photo.getAttribute("src");
-    expect(src).toMatch(/\/photo\/[0-9a-f-]{36}\/$/);
+    const src = photoAddress(await item(page, "Salt"));
     // The stored bytes, through the same redirect: no EXIF block left.
-    const stored = await (await page.request.get(src!)).body();
+    const stored = await (await page.request.get(src)).body();
     expect(stored.subarray(0, 2).toString("hex")).toBe("ffd8");
     expect(stored.includes(Buffer.from("Exif\0\0", "latin1"))).toBe(false);
     const gus = await contextFor(browser, info, "qa-inv-gus");
     try {
-      expect((await gus.page.request.get(src!, { maxRedirects: 0 })).status()).toBe(403);
+      expect((await gus.page.request.get(src, { maxRedirects: 0 })).status()).toBe(403);
     } finally {
       await gus.context.close();
     }
     await page.getByRole("button", { name: "Salt: Remove photo" }).click();
     await expect(photo).toHaveCount(0);
     await server(page, "Salt", "photo").toBeNull();
+  });
+
+  test("APLANE-84: a photo shows in the row, opens large without ticking it, and is downloaded once", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 360, height: 740 });
+    const asset = await addPhoto(page, "Detergent");
+    let reads = 0;
+    page.on("request", (q) => {
+      if (/\/photo\/[0-9a-f-]{36}\/$/.test(new URL(q.url()).pathname)) reads++;
+    });
+    await open(page);
+    const thumb = page.getByRole("button", { name: "Detergent: Show photo" });
+    // The thumbnail made on the device, not the photo itself.
+    await expect(thumb.locator("img")).toBeVisible({ timeout: 20_000 });
+    await expect.poll(() => thumb.locator("img").evaluate(natural)).toBe("144x192");
+    const box = (await thumb.boundingBox())!;
+    expect(Math.min(box.width, box.height), "tap target").toBeGreaterThanOrEqual(44);
+    await expect.poll(async () => (await keptPhotos(page)).ids).toEqual([asset]);
+    expect(reads).toBe(1);
+
+    await thumb.click();
+    const dialog = page.getByRole("dialog", { name: "Detergent" });
+    const large = dialog.getByRole("img", { name: "Photo of Detergent" });
+    await expect(large).toBeVisible();
+    await expect.poll(() => large.evaluate(natural)).toBe("1200x1600");
+    await dialog.getByRole("button", { name: "Close" }).click();
+    await expect(dialog).toHaveCount(0);
+    await settled(page);
+    await expect(page.getByRole("checkbox", { name: "Detergent: bought" })).toBeVisible();
+    expect((await item(page, "Detergent")).level).toBe("out");
+
+    await open(page, "#/shop");
+    await expect(thumb.locator("img")).toBeVisible();
+    await page.reload();
+    await expect(thumb.locator("img")).toBeVisible();
+    expect(reads, "a kept photo was downloaded again").toBe(1);
+
+    // Removed on another phone: gone from the row and from the device at the next refresh.
+    const now = await item(page, "Detergent");
+    await apiDelete(page, photoAddress(now).replace(`${asset}/`, ""));
+    await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+    await expect(thumb).toHaveCount(0);
+    await expect.poll(async () => (await keptPhotos(page)).ids).toEqual([]);
+  });
+
+  test("APLANE-84: the device's photo store: someone else's go, the cap evicts the oldest, a deleted item's go", async ({
+    page,
+  }) => {
+    const asset = await addPhoto(page, "Detergent");
+    const detergent = await item(page, "Detergent");
+    await open(page);
+    const thumb = page.getByRole("button", { name: "Detergent: Show photo" });
+    await expect(thumb.locator("img")).toBeVisible({ timeout: 20_000 });
+    await expect.poll(async () => (await keptPhotos(page)).blobs).toEqual([asset]);
+    const mine = (await keptPhotos(page)).owner!;
+    const [old, newer, theirs] = ["old", "newer", "theirs"].map((n) => `00000000-qa-${n}`) as [string, string, string];
+    const list = detergent.list.id;
+    const MB = 1024 * 1024;
+
+    // Someone else's: cleared when this person's app opens the store.
+    await plantPhotos(page, "someone-else:qa-inv", [planted(theirs, list, 1000, Date.now())]);
+    await page.reload();
+    await expect(thumb.locator("img")).toBeVisible({ timeout: 20_000 });
+    await expect.poll(async () => (await keptPhotos(page)).ids).toEqual([asset]);
+    expect(await keptPhotos(page)).toMatchObject({ owner: mine, blobs: [asset] });
+
+    // Full to the last byte: the photo now downloaded evicts the one used longest ago, and only that one.
+    await plantPhotos(page, mine, [planted(newer, list, 25 * MB, 2), planted(old, list, 25 * MB, 1)]);
+    await page.reload();
+    await expect(thumb.locator("img")).toBeVisible({ timeout: 20_000 });
+    await expect.poll(async () => new Set((await keptPhotos(page)).ids)).toEqual(new Set([asset, newer]));
+    const full = await keptPhotos(page);
+    expect(new Set(full.blobs)).toEqual(new Set([asset, newer]));
+    expect(full.bytes).toBeLessThanOrEqual(50 * MB);
+
+    // An item its list no longer has (deleted while the app was closed): dropped once the list is loaded.
+    await open(page, `#/inventory/${list}`);
+    await expect.poll(async () => (await keptPhotos(page)).ids).toEqual([asset]);
+    expect((await keptPhotos(page)).blobs).toEqual([asset]);
+  });
+
+  test("APLANE-84: at 100, 130 and 200 % text a row with a photo leaves its name room", async ({ page }) => {
+    await page.setViewportSize({ width: 360, height: 740 });
+    await addPhoto(page, "Detergent");
+    await open(page);
+    await expect(page.getByRole("button", { name: "Detergent: Show photo" }).locator("img")).toBeVisible({
+      timeout: 20_000,
+    });
+    const measured = await page.evaluate(async () => {
+      const root = document.documentElement;
+      const scale = parseFloat(getComputedStyle(root).getPropertyValue("--font-scale")) || 1;
+      const row = document.querySelector('input[aria-label="Detergent: bought"]')!.closest<HTMLElement>("label.row")!;
+      const name = row.querySelector<HTMLElement>(":scope > .name")!;
+      name.firstChild!.textContent = "Detergente para lavadora / Płyn do prania";
+      // Inside the page function: evaluate() cannot reach this file's scope.
+      // oxlint-disable-next-line unicorn/consistent-function-scoping
+      const lines = (el: Element) => {
+        const range = document.createRange();
+        range.selectNodeContents(el);
+        return new Set(Array.from(range.getClientRects()).map((r) => Math.round(r.top))).size;
+      };
+      const out: Record<string, { lines: number; name: number; thumb: number; sideways: number }> = {};
+      for (const k of [1, 1.3, 2]) {
+        root.style.setProperty("--font-scale", String(scale * k));
+        // oxlint-disable-next-line no-await-in-loop -- each scale is measured after the previous one is replaced
+        await new Promise((r) => setTimeout(r, 200));
+        out[String(k)] = {
+          lines: lines(name),
+          name: name.getBoundingClientRect().width,
+          thumb: row.querySelector(".thumb img")!.getBoundingClientRect().height,
+          sideways: row.scrollWidth - row.clientWidth,
+        };
+      }
+      return { out, scale };
+    });
+    for (const [k, m] of Object.entries(measured.out)) {
+      const seen = `at ${k}: ${JSON.stringify(m)}`;
+      // Measured 2 to 3 at every scale, with every badge; a name squeezed as before APLANE-85 takes 5 or more.
+      expect(m.lines, seen).toBeLessThanOrEqual(4);
+      // S34's floor is 60 px for 15 px letters, whatever the text size; here 100 px, growing with the text.
+      expect(m.name, seen).toBeGreaterThan(100 * measured.scale * Number(k));
+      expect(m.thumb, seen).toBe(38);
+      expect(m.sideways, seen).toBeLessThanOrEqual(1);
+    }
   });
 
   test("two people: one flags it needed, the other sees it on the next refresh; lists stay private", async ({
@@ -925,6 +1070,28 @@ test.describe("@visual-shopping", () => {
     await expect(nav.getByRole("button", { name: /Home$/ })).toBeVisible();
     // Renamed when the entries gained Plane's icons, and for the filled pin in the counter behind the scrim.
     await shot(page, "vs-09-menu-a85");
+  });
+
+  // APLANE-84. The baselines above stay as they are on purpose: no seeded item has a photo, and a row without one
+  // must not change by a pixel.
+  test.describe("photos", () => {
+    test.afterEach(async ({ page }) => restoreSeed(page));
+
+    test("VS-10 to-buy list, shopping mode and the photo large, with one photo", async ({ page }) => {
+      await addPhoto(page, "Detergent");
+      await open(page);
+      const thumb = page.getByRole("button", { name: "Detergent: Show photo" });
+      await expect(thumb.locator("img")).toBeVisible({ timeout: 20_000 });
+      await shot(page, "vs-10-list-photo-a84");
+      await thumb.click();
+      const dialog = page.getByRole("dialog", { name: "Detergent" });
+      await expect(dialog.getByRole("img", { name: "Photo of Detergent" })).toBeVisible();
+      await shot(page, "vs-11-photo-a84", dialog);
+      await dialog.getByRole("button", { name: "Close" }).click();
+      await open(page, "#/shop");
+      await expect(thumb.locator("img")).toBeVisible();
+      await shot(page, "vs-12-shop-photo-a84");
+    });
   });
 
   test("VS-08 waiting and unapplied", async ({ page }) => {

@@ -2,7 +2,7 @@
 // Hash routes because the server answers unknown paths (outside /shopping/assets/) with the main app's shell (brief: Why a
 // standalone app). The marker the gate looks for is in index.html, not here.
 
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { memo, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { heldEntries } from "@plane/inventory";
 import type { Controller } from "./controller";
 import type { Locale } from "./i18n";
@@ -16,6 +16,7 @@ import { Shop } from "./screens/Shop";
 import { ToBuy } from "./screens/ToBuy";
 import { WorkspacePicker } from "./screens/common";
 import { isDevHost } from "./dev";
+import { PhotoDialog } from "./photo-view";
 
 /** Read once: the host does not change while the app runs (APLANE-76). */
 const IS_DEV = isDevHost(globalThis.location?.hostname ?? "");
@@ -67,10 +68,16 @@ export function App({
   locale: Locale;
   now?: () => number;
 }) {
-  const ctx = useMemo(() => ({ c: controller, t: makeT(locale), locale, now }), [controller, locale, now]);
+  // The open photo's state lives here, and Root is memoised: opening one does not render the list again.
+  const [photoOf, setPhotoOf] = useState<string | null>(null);
+  const ctx = useMemo(
+    () => ({ c: controller, t: makeT(locale), locale, now, showPhoto: setPhotoOf }),
+    [controller, locale, now]
+  );
   return (
     <AppCtx.Provider value={ctx}>
       <Root />
+      {photoOf ? <PhotoDialog item={photoOf} onClose={() => setPhotoOf(null)} /> : null}
       {IS_DEV ? (
         <div className="dev-badge" data-testid="dev-badge" aria-label="Development environment">
           DEV
@@ -80,7 +87,7 @@ export function App({
   );
 }
 
-function Root() {
+const Root = memo(function Root() {
   const { c, t, now } = useCtx();
   const s = useSyncExternalStore(c.subscribe, c.get);
   const route = useRoute();
@@ -172,7 +179,7 @@ function Root() {
       <ToastView />
     </>
   );
-}
+});
 
 function ToastView() {
   const { c, t } = useCtx();
