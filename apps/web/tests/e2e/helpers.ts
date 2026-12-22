@@ -257,7 +257,6 @@ export const test = base.extend<{ guard: void; unauthenticated: boolean }>({
     async ({ page, unauthenticated }, use, testInfo) => {
       const pageErrors: string[] = [];
       const consoleErrors: string[] = [];
-      const hydrationNoise: string[] = [];
       const abortedLoads: string[] = [];
       const unauthorized: string[] = [];
       /** Every main-frame navigation, so an aborted load can be correlated at teardown. */
@@ -285,17 +284,9 @@ export const test = base.extend<{ guard: void; unauthenticated: boolean }>({
       });
       page.on("pageerror", (e) => {
         const msg = `${e.name}: ${e.message}`;
-        // React Router SPA mode hydrates the pre-rendered shell; React reports the mismatch as
-        // recoverable errors #418/#423/#425 on every route and re-renders on the client. Known
-        // upstream noise (2026-09-17) — attached for visibility, not a failure.
-        //
-        // That reasoning covers apps/web and apps/admin, which are both `ssr: false`
-        // (react-router.config.ts). It does NOT cover apps/space, the only app with real SSR
-        // (`ssr: true`, served by react-router-serve): a #418 there is a genuine server/client
-        // divergence, and this blanket exemption is why L5-81 passes while one is live. Tracked as
-        // APLANE-48 rather than left as an unexplained green.
-        if (/Minified React error #(418|423|425)\b/.test(msg)) hydrationNoise.push(msg);
-        else if (ABORTED_LOAD.test(msg) && abortedLoadOrigin(msg) === APP_ORIGIN)
+        // React's hydration errors (#418/#423/#425) count too: the two that every load had are fixed (APLANE-48,
+        // APLANE-51), so one here is a new difference between the served HTML and the first client render.
+        if (ABORTED_LOAD.test(msg) && abortedLoadOrigin(msg) === APP_ORIGIN)
           maybeAbandoned.push({ msg, at: Date.now() });
         else pageErrors.push(msg);
       });
@@ -306,8 +297,6 @@ export const test = base.extend<{ guard: void; unauthenticated: boolean }>({
         if (navigations.some((when) => Math.abs(when - at) < NAVIGATION_GRACE_MS)) abortedLoads.push(msg);
         else pageErrors.push(msg);
       if (consoleErrors.length) await testInfo.attach("console-errors", { body: consoleErrors.join("\n") });
-      if (hydrationNoise.length)
-        await testInfo.attach("hydration-noise", { body: `${hydrationNoise.length} recoverable hydration errors` });
       if (abortedLoads.length) await testInfo.attach("aborted-loads", { body: abortedLoads.join("\n") });
       if (!unauthenticated) expect(unauthorized, "the session was lost (401)").toEqual([]);
       expect(pageErrors, "uncaught errors in the page").toEqual([]);

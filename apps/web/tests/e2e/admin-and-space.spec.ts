@@ -27,9 +27,8 @@
  * to be instance state as an app regression.
  *
  * Measured the same day in a real browser on Chromium AND WebKit before any of this was asserted:
- * both routes render, no uncaught errors, no error boundary. /spaces does log a minified React #418
- * (a hydration mismatch — it is server-rendered by react-router-serve) and on WebKit that does NOT
- * become a `pageerror`, so these pass; APLANE-48 tracks the mismatch itself.
+ * both routes render, no uncaught errors, no error boundary. The React #418 /spaces logged then is fixed (APLANE-48).
+ * On WebKit a #418 there did NOT become a `pageerror`, so only the Chromium projects would catch a new one.
  */
 import { expect, test } from "./helpers";
 
