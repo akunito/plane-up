@@ -181,6 +181,8 @@ export class Controller {
   /** Lists an inventory screen is showing: reloaded with every refresh. */
   private watched = new Set<string>();
   private toastSeq = 0;
+  /** The last grouping chosen: an earlier one still being saved gives way to it. */
+  private groupingSeq = 0;
   /** Items this page deleted (APLANE-81): a read that started before the DELETE answered would bring them back. */
   private deleted = new Set<string>();
   private readonly snapshots: SnapshotStore;
@@ -608,7 +610,10 @@ export class Controller {
         await this.startOnce();
         // A start that ended on another screen (no access, no inventory, an error) is not offline any more;
         // one that fell back to the snapshot again set the flag itself; the sign-in screen keeps it (above).
-        if (this.state.phase !== "ready" && this.state.phase !== "signed_out") this.openedOffline = false;
+        // "loading": a workspace switch overtook this start and is still opening; the flag is not this one's to clear,
+        // an unconfirm() may have just set it (APLANE-92).
+        const { phase } = this.state;
+        if (phase !== "ready" && phase !== "signed_out" && phase !== "loading") this.openedOffline = false;
       } catch {
         this.set({ phase: "error" });
       } finally {
@@ -624,6 +629,8 @@ export class Controller {
     if (this.saveTimer) clearTimeout(this.saveTimer);
     this.saveTimer = setTimeout(() => {
       this.saveTimer = null;
+      // Unconfirmed since it was asked for: what is on screen may have been changed by whoever holds the device now.
+      if (this.openedOffline) return;
       const s = this.state;
       const userId = s.lists?.me.id;
       if (s.phase !== "ready" || !userId || !s.slug || this.storeKey !== `${userId}:${s.slug}`) return;
@@ -1131,11 +1138,33 @@ export class Controller {
     return { ok: true };
   }
 
-  async setGrouping(grouping: Grouping): Promise<void> {
-    const preferences = { ...this.state.preferences, default_grouping: grouping };
-    this.set({ preferences });
-    const out = await savePreferences(this.client(), preferences);
-    if (out.kind === "ok") this.set({ preferences: out.body });
+  /**
+   * The page regroups at once, whatever comes of saving it: a shop may have no signal. Nothing is sent while the page is
+   * not sure who is signed in (APLANE-91). The PUT replaces the whole preferences, so the rest of them is read first:
+   * the state may hold none (a start ignores a failed read) and would erase the person's aisle order.
+   */
+  async setGrouping(grouping: Grouping): Promise<{ ok: true } | { ok: false; error: string }> {
+    this.set({ preferences: { ...this.state.preferences, default_grouping: grouping } });
+    const seq = ++this.groupingSeq;
+    if (this.openedOffline || !this.ownsStore()) {
+      void this.reconnect();
+      return { ok: false, error: "offline" };
+    }
+    const target = this.store;
+    const client = this.client();
+    const read = await fetchPreferences(client);
+    if (seq !== this.groupingSeq) return { ok: true }; // a later choice is the one to save
+    // Another workspace or person by now.
+    if (this.store !== target || !this.ownsStore()) return { ok: false, error: "offline" };
+    if (read.kind === "ok" && !Array.isArray(read.body?.category_order)) return { ok: false, error: "server" };
+    const out = read.kind === "ok" ? await savePreferences(client, { ...read.body, default_grouping: grouping }) : read;
+    if (out.kind !== "ok") {
+      if (out.kind === "failed") this.set({ connection: out.failure });
+      return { ok: false, error: out.kind === "failed" ? out.failure : out.error };
+    }
+    // Another workspace's or person's preferences may be on screen by now, or a later choice.
+    if (seq === this.groupingSeq && this.store === target && this.ownsStore()) this.set({ preferences: out.body });
+    return { ok: true };
   }
 
   private async learn(payloads: ItemData[], startedAt: number, target: AppStore | null): Promise<void> {

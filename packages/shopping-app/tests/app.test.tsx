@@ -4,6 +4,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createQueue, makeLock, newUuid, OP_VERSION, tap } from "@plane/inventory";
 import { App } from "../src/app";
+import { makeT } from "../src/i18n";
 import { leave } from "../src/screens/Nav";
 import { nameKey } from "../src/screens/ToBuy";
 import { Controller, DONE_RESET_MS } from "../src/controller";
@@ -376,7 +377,16 @@ describe("the to-buy list", () => {
     const orderId = newUuid();
     await boot(catalog(), "#/", undefined, (a) =>
       a.server.apply(
-        [{ v: 1, client_op_id: newUuid(), queue_id: null, target: WIPES, op: "mark_ordered", args: { order_id: orderId, quantity: 3 } }],
+        [
+          {
+            v: 1,
+            client_op_id: newUuid(),
+            queue_id: null,
+            target: WIPES,
+            op: "mark_ordered",
+            args: { order_id: orderId, quantity: 3 },
+          },
+        ],
         BO.id
       )
     );
@@ -414,7 +424,16 @@ describe("the to-buy list", () => {
     const orderId = newUuid();
     await boot(items, "#/", undefined, (a) =>
       a.server.apply(
-        [{ v: 1, client_op_id: newUuid(), queue_id: null, target: bread2, op: "mark_ordered", args: { order_id: orderId, quantity: 1 } }],
+        [
+          {
+            v: 1,
+            client_op_id: newUuid(),
+            queue_id: null,
+            target: bread2,
+            op: "mark_ordered",
+            args: { order_id: orderId, quantity: 1 },
+          },
+        ],
         BO.id
       )
     );
@@ -565,6 +584,13 @@ describe("inventory", () => {
     fireEvent.click(within(dialog).getByRole("button", { name: "Save" }));
     await settle();
     expect(api.server.items.get(WIPES)!.quantity).toBe(7);
+  });
+
+  it("a list's header mentions the workspace admins who could join its project", async () => {
+    await boot(catalog(), "#/inventory", undefined, (a) => (a.adminsOutside = 2));
+    const text = (list: string) => screen.getByRole("region", { name: list }).querySelector(".list-head")!.textContent;
+    expect(text("Groceries")).toContain(makeT("en")("aud_admins", { n: 2 }));
+    expect(text("Supplements")).toContain("only you");
   });
 
   it("a negative total shows 0 with the recount mark", async () => {

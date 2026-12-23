@@ -762,4 +762,241 @@ describe("offline start after another person was confirmed", () => {
       stop();
     }
   });
+
+  it("APLANE-92: a reconnect overtaken by a workspace switch leaves the page probing for the person stored meanwhile", async () => {
+    api.workspaces = [
+      { slug: "home", name: "Home" },
+      { slug: "cabin", name: "Cabin" },
+    ];
+    await make().start();
+    await settle();
+    offline = true;
+    const home = hold();
+    const cabin = hold();
+    const c = make(async (input, init) => {
+      const res = await fetchImpl(input, init);
+      const path = String(input);
+      if (path.endsWith("/home/inventory/preferences/")) await home.wait();
+      if (path.endsWith("/cabin/inventory/preferences/")) await cabin.wait();
+      return res;
+    });
+    await c.start();
+    const stop = c.attach(window);
+    try {
+      offline = false;
+      void c.refresh(); // the reconnect
+      await home.reached;
+      const switched = c.switchWorkspace("cabin");
+      await cabin.reached;
+      changes["another tab stores someone else"]();
+      home.release();
+      await act(() => new Promise((r) => setTimeout(r, 30)));
+      expect(c.get().phase).toBe("loading");
+      cabin.release();
+      await switched;
+      window.dispatchEvent(new Event("focus"));
+      window.dispatchEvent(new Event("online"));
+      await waitFor(() => expect(c.get().lists?.me.id).toBe(OTHER.id));
+      await waitFor(() => expect(c.get().phase).toBe("ready"));
+      expect(prefs.get("user")).toBe(OTHER.id);
+    } finally {
+      stop();
+    }
+  });
+
+  describe("APLANE-91: the grouping, an online edit", () => {
+    const puts = () => api.calls.filter((x) => x.method === "PUT" && x.path.endsWith("/inventory/preferences/"));
+    const select = () => screen.getByRole<HTMLSelectElement>("combobox", { name: /^Group/ });
+    const choose = (value: string) => act(async () => void fireEvent.change(select(), { target: { value } }));
+
+    it("on a page still showing the previous person the page regroups, nothing is sent, and it says so", async () => {
+      const c = make();
+      await c.start();
+      const stop = c.attach(window);
+      render(<App controller={c} locale="en" />);
+      try {
+        changes["another tab stores someone else"]();
+        listsGate = new Promise(() => {}); // the restart it asks for does not get past the lists
+        await choose("urgency");
+        await waitFor(() => expect(screen.getByText("Not saved: no connection")).toBeTruthy());
+        expect(select().value).toBe("urgency");
+        expect(puts()).toEqual([]);
+        await waitFor(() => expect(prefs.get("user")).toBe(OTHER.id));
+        expect(listsAsked).toBe(2); // it probed at once, not at the next focus
+      } finally {
+        stop();
+      }
+    });
+
+    it("opened offline: the same; back online the saved one returns, and the next choice is saved", async () => {
+      await make().start();
+      await settle();
+      offline = true;
+      const c = make();
+      await c.start();
+      render(<App controller={c} locale="en" />);
+      await choose("urgency");
+      expect(screen.getByText("Not saved: no connection")).toBeTruthy();
+      expect(select().value).toBe("urgency");
+      expect(screen.getByRole("heading", { name: "Needed" })).toBeTruthy(); // the list, not only the control
+      offline = false;
+      await act(() => c.refresh());
+      await waitFor(() => expect(c.get().offlineSince).toBeNull());
+      expect(select().value).toBe("category");
+      expect(puts()).toEqual([]);
+      await choose("urgency");
+      expect(select().value).toBe("urgency");
+      expect(puts().map((x) => x.body)).toEqual([{ category_order: [], default_grouping: "urgency" }]);
+    });
+
+    it("a request that fails is said; the grouping stays on this page", async () => {
+      const c = make();
+      await c.start();
+      render(<App controller={c} locale="en" />);
+      offline = true;
+      await choose("urgency");
+      expect(screen.getByText("Not saved: no connection")).toBeTruthy();
+      expect(c.get().connection).toBe("offline");
+      expect(select().value).toBe("urgency");
+    });
+
+    it.each([
+      ["a workspace switch", (c: Controller) => c.switchWorkspace("cabin")],
+      ["another tab stored someone else", async () => changes["another tab stores someone else"]()],
+    ])("an answer that arrives after %s is not kept", async (_name, meanwhile) => {
+      const h = hold();
+      const c = make(async (input, init) => {
+        const res = await fetchImpl(input, init);
+        if (init?.method === "PUT") await h.wait();
+        return res;
+      });
+      await c.start();
+      const stop = c.attach(window);
+      try {
+        const saved = c.setGrouping("urgency");
+        await h.reached;
+        await meanwhile(c);
+        const { preferences } = c.get();
+        h.release();
+        expect(await saved).toEqual({ ok: true });
+        expect(c.get().preferences).toBe(preferences);
+      } finally {
+        stop();
+      }
+    });
+
+    const aisles = { category_order: ["Dairy", "Bakery"], default_grouping: "category" };
+
+    it("a grouping chosen on an unconfirmed page enters nobody's snapshot, and the next person's page not at all", async () => {
+      const c = make();
+      await c.start();
+      const stop = c.attach(window);
+      try {
+        // The start's snapshot is still waiting to be written.
+        changes["another tab stores someone else"]();
+        listsGate = new Promise<void>((r) => setTimeout(r, 400));
+        expect((await c.setGrouping("urgency")).ok).toBe(false);
+        await settle();
+        expect(await snapshots.load(ME.id, "home")).toBeNull();
+        await waitFor(() => expect(c.get().lists?.me.id).toBe(OTHER.id));
+        await settle();
+        expect(c.get().preferences.default_grouping).toBe("category");
+        expect((await snapshots.load(OTHER.id, "home"))?.preferences).toEqual(c.get().preferences);
+        expect(puts()).toEqual([]);
+      } finally {
+        stop();
+      }
+    });
+
+    it("the start could not read the preferences: a grouping change keeps the server's aisle order", async () => {
+      api.preferences = aisles;
+      let drop = true;
+      const c = make(async (input, init) => {
+        if (drop && String(input).endsWith("/inventory/preferences/")) throw new TypeError("Failed to fetch");
+        return fetchImpl(input, init);
+      });
+      await c.start();
+      expect(c.get().preferences.category_order).toEqual([]);
+      drop = false;
+      expect(await c.setGrouping("store")).toEqual({ ok: true });
+      expect(api.preferences).toEqual({ ...aisles, default_grouping: "store" });
+      expect(c.get().preferences).toEqual(api.preferences);
+    });
+
+    it.each([
+      ["fails", "offline", () => Promise.reject(new TypeError("Failed to fetch"))],
+      ["is a server error", "server", async () => new Response("<html></html>", { status: 502 })],
+      ["holds no aisle order", "server", async () => json({})],
+    ])("the read before saving %s: nothing is sent, the page regroups", async (_name, error, answer) => {
+      api.preferences = aisles;
+      let started = false;
+      const c = make((input, init) =>
+        started && !init?.body && String(input).endsWith("/inventory/preferences/") ? answer() : fetchImpl(input, init)
+      );
+      await c.start();
+      started = true;
+      expect(await c.setGrouping("store")).toEqual({ ok: false, error });
+      expect(puts()).toEqual([]);
+      expect(c.get().preferences).toEqual({ ...aisles, default_grouping: "store" });
+    });
+
+    /** Started; the next read of the preferences is held. */
+    async function readHeld() {
+      const h = hold();
+      let started = false;
+      const c = make(async (input, init) => {
+        const res = await fetchImpl(input, init);
+        if (started && !init?.body && String(input).endsWith("/home/inventory/preferences/")) await h.wait();
+        return res;
+      });
+      await c.start();
+      started = true;
+      return { c, h };
+    }
+
+    it.each([
+      ["the workspace", (c: Controller) => c.switchWorkspace("cabin")],
+      ["the person", async () => changes["another tab stores someone else"]()],
+    ])("%s changes between the read and the save: nothing is sent", async (_name, meanwhile) => {
+      const { c, h } = await readHeld();
+      const stop = c.attach(window);
+      try {
+        const saved = c.setGrouping("store");
+        await h.reached;
+        await meanwhile(c);
+        h.release();
+        expect((await saved).ok).toBe(false);
+        expect(puts()).toEqual([]);
+      } finally {
+        stop();
+      }
+    });
+
+    it("two choices in a row: the last one is saved and shown, whichever read or save answers first", async () => {
+      const { c, h } = await readHeld();
+      const first = c.setGrouping("store");
+      await h.reached;
+      expect(await c.setGrouping("urgency")).toEqual({ ok: true });
+      h.release();
+      expect(await first).toEqual({ ok: true });
+      expect(puts().map((x) => (x.body as { default_grouping: string }).default_grouping)).toEqual(["urgency"]);
+      expect(c.get().preferences.default_grouping).toBe("urgency");
+    });
+
+    it("an earlier choice's late answer does not replace a later one on screen", async () => {
+      const h = hold();
+      const c = make(async (input, init) => {
+        const res = await fetchImpl(input, init);
+        if (init?.method === "PUT") await h.wait();
+        return res;
+      });
+      await c.start();
+      const first = c.setGrouping("store");
+      await h.reached;
+      await c.setGrouping("urgency");
+      h.release();
+      await first;
+      expect(c.get().preferences.default_grouping).toBe("urgency");
+    });
+  });
 });

@@ -7,6 +7,7 @@ import type { AppState } from "../controller";
 import type { Order, Row } from "../model";
 import { audience, personName, projectOf } from "../model";
 import { ago, listNames } from "../i18n";
+import type { T } from "../i18n";
 import { Ago, Dialog, Icon, NumberField, Rich, parseIntStrict, useCtx } from "../ui";
 import { NavToggle } from "./Nav";
 
@@ -125,6 +126,16 @@ export function BottomBar() {
       </a>
     </footer>
   );
+}
+
+/** The app's own codes in the person's language; a server's own error text stays as it came (phase 9 review). */
+export function errorText(t: T, error: string): string {
+  if (error === "offline") return t("err_offline");
+  if (error === "server") return t("err_server");
+  if (error === "signed_out_app" || error === "signed_out_proxy") return t("err_signed_out");
+  if (error === "gone") return t("reason_gone");
+  if (error === "exists") return t("err_exists");
+  return error;
 }
 
 /** "with Aga", "only you", "public project…": who can see the list (brief: Privacy). */

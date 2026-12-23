@@ -12,9 +12,8 @@ import type { PlaneProject } from "../controller";
 import type { Key } from "../i18n";
 import { board } from "../model";
 import { PlaneIcon } from "../plane-icons";
+import { useBackLayer } from "../back";
 import { Icon, useCtx } from "../ui";
-
-export const STATE_KEY = "planeNav";
 
 /** The full load into the main app; tests swap it (jsdom does not navigate). */
 export const leave = { to: (href: string) => globalThis.location.assign(href) };
@@ -109,35 +108,14 @@ function NavDrawer({ current, onClosed }: { current: boolean; onClosed: () => vo
   const { c, t } = useCtx();
   const s = useSyncExternalStore(c.subscribe, c.get);
   const ref = useRef<HTMLDivElement>(null);
-  const closed = useRef(onClosed);
-  closed.current = onClosed;
-  // Set by the first close: history.back() is async and history.state stays ours until popstate, so a second
-  // tap (double tap on the scrim, Escape + tap) would go back a second time and leave the screen (audit).
-  const closing = useRef(false);
-  /** A Plane page to load once the drawer's entry is gone. */
-  const pending = useRef<string | null>(null);
+  // Closes through history: the drawer stays until its entry is gone, so back is not spent on one already shut.
+  const layer = useBackLayer(onClosed);
+  const close = () => layer.close();
   const [projects, setProjects] = useState<PlaneProject[] | null | "offline" | "failed">(null);
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(new Set());
 
   useEffect(() => {
-    globalThis.history.pushState({ [STATE_KEY]: true }, "");
-    const onPop = () => {
-      closing.current = true;
-      if (pending.current) leave.to(pending.current);
-      closed.current();
-    };
-    // Should a back-forward cache restore ever bring the drawer back open, it closes.
-    const onShow = (e: PageTransitionEvent) => e.persisted && closed.current();
-    globalThis.addEventListener("popstate", onPop);
-    globalThis.addEventListener("pageshow", onShow);
     ref.current?.querySelector<HTMLElement>("button, a")?.focus();
-    return () => {
-      globalThis.removeEventListener("popstate", onPop);
-      globalThis.removeEventListener("pageshow", onShow);
-      // Unmounted with its entry still current (the screen changed under it: a phase, a sign-out): take the
-      // entry back, or the next back press does nothing.
-      if (!closing.current && globalThis.history.state?.[STATE_KEY]) globalThis.history.back();
-    };
   }, []);
 
   useEffect(() => {
@@ -154,40 +132,22 @@ function NavDrawer({ current, onClosed }: { current: boolean; onClosed: () => vo
     };
   }, [c, s.slug]);
 
-  /** Closes through history when the entry is ours, so back is not spent on a drawer already shut. */
-  const close = () => {
-    if (closing.current) return;
-    closing.current = true;
-    if (globalThis.history.state?.[STATE_KEY]) globalThis.history.back();
-    else onClosed();
-  };
-
   /** In-app routes replace the drawer's entry (hashchange shows the screen); the same route just closes. */
   const inApp = (hash: string) => (e: ReactMouseEvent) => {
     if (!plainClick(e)) return;
     e.preventDefault();
-    if (closing.current) return;
-    if (globalThis.location.hash === hash || (hash === "#/" && globalThis.location.hash === "")) return close();
-    // Chromium may fire popstate synchronously here (onPop then closes too); closing first keeps the cleanup from
-    // reading a state it would act on.
-    closing.current = true;
-    globalThis.location.replace(hash);
-    onClosed();
+    if (globalThis.location.hash === hash || (hash === "#/" && globalThis.location.hash === "")) close();
+    else layer.goTo(hash);
   };
 
-  /** Plane's pages are another app: back over the drawer's entry first, then a full load (onPop). */
+  /** Plane's pages are another app: back over the drawer's entry first, then a full load. */
   const toPlane = (href: string) => (e: ReactMouseEvent) => {
     if (!plainClick(e)) return;
     e.preventDefault();
-    if (closing.current) return;
-    if (!globalThis.history.state?.[STATE_KEY]) {
-      closing.current = true;
-      onClosed();
+    layer.close(() => {
       leave.to(href);
-      return;
-    }
-    pending.current = href;
-    close();
+      onClosed();
+    });
   };
 
   const slug = encodeURIComponent(s.slug);

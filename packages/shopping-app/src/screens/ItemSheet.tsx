@@ -2,16 +2,17 @@
 // (mockup Articulo). Data fields save on their own when the field is left (online only, never queued);
 // state changes are operations.
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { ChangeEvent } from "react";
 import type { HistoryEntry, Mode } from "@plane/inventory";
 import { fetchHistory, view } from "@plane/inventory";
+import { replaceScreen } from "../back";
 import type { AppState } from "../controller";
 import { MODES, board, personName, shownQuantity } from "../model";
 import type { Key } from "../i18n";
 import { Ago, Dialog, Icon, LevelSwitch, NeededButton, NumberField, Stepper, parseIntStrict, useCtx } from "../ui";
 import { Photo } from "../photo-view";
-import { AudienceText, BoughtAgo, OrderDialog } from "./common";
+import { AudienceText, BoughtAgo, OrderDialog, errorText } from "./common";
 import { RecountDialog } from "./Inventory";
 
 type Field =
@@ -49,6 +50,13 @@ export function ItemSheet({ s, id }: { s: AppState; id: string }) {
   const [missing, setMissing] = useState(false);
   const [photoBusy, setPhotoBusy] = useState(false);
   const [camera] = useState(touchScreen);
+  const mounted = useRef(false);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
   // A history that failed to load (offline: it is not cached) is tried again when the network returns.
   useEffect(() => {
     const retry = () => setHistoryTry((n) => n + 1);
@@ -143,17 +151,7 @@ export function ItemSheet({ s, id }: { s: AppState; id: string }) {
     if (error === "too_large") return t("photo_too_large");
     if (error === "photo_unreadable") return t("photo_unreadable");
     if (error === "pending") return t("photo_pending");
-    return errorText(error);
-  }
-
-  /** The app's own codes in the person's language; a server's own error text stays as it came (phase 9 review). */
-  function errorText(error: string): string {
-    if (error === "offline") return t("err_offline");
-    if (error === "server") return t("err_server");
-    if (error === "signed_out_app" || error === "signed_out_proxy") return t("err_signed_out");
-    if (error === "gone") return t("reason_gone");
-    if (error === "exists") return t("err_exists");
-    return error;
+    return errorText(t, error);
   }
 
   async function save(field: Field, raw: string) {
@@ -174,7 +172,7 @@ export function ItemSheet({ s, id }: { s: AppState; id: string }) {
         : "");
     if (String(current ?? "") === String(value ?? "")) return;
     const out = await c.updateItem(id, { [field]: value });
-    setMessage(out.ok ? t("saved") : t("save_failed", { error: errorText(out.error) }));
+    setMessage(out.ok ? t("saved") : t("save_failed", { error: errorText(t, out.error) }));
   }
 
   function changeMode(mode: Mode) {
@@ -307,7 +305,7 @@ export function ItemSheet({ s, id }: { s: AppState; id: string }) {
             value={data.list.id}
             onChange={async (e) => {
               const out = await c.updateItem(id, { inventory_list: e.target.value });
-              setMessage(out.ok ? t("saved") : t("save_failed", { error: errorText(out.error) }));
+              setMessage(out.ok ? t("saved") : t("save_failed", { error: errorText(t, out.error) }));
             }}
           >
             {(s.lists?.lists ?? []).map((l) => (
@@ -328,7 +326,7 @@ export function ItemSheet({ s, id }: { s: AppState; id: string }) {
             checked={data.buy_online}
             onChange={async (e) => {
               const out = await c.updateItem(id, { buy_online: e.target.checked });
-              setMessage(out.ok ? t("saved") : t("save_failed", { error: errorText(out.error) }));
+              setMessage(out.ok ? t("saved") : t("save_failed", { error: errorText(t, out.error) }));
             }}
           />
           <span>{t("buy_online")}</span>
@@ -387,7 +385,7 @@ export function ItemSheet({ s, id }: { s: AppState; id: string }) {
                   setPhotoBusy(true);
                   const out = await c.removePhoto(id);
                   setPhotoBusy(false);
-                  setMessage(out.ok ? t("saved") : t("save_failed", { error: errorText(out.error) }));
+                  setMessage(out.ok ? t("saved") : t("save_failed", { error: errorText(t, out.error) }));
                 }}
               >
                 {t("photo_remove")}
@@ -463,6 +461,7 @@ export function ItemSheet({ s, id }: { s: AppState; id: string }) {
               onClick={async () => {
                 // One request at a time; Cancel waits too, or a tap after it would queue an op on a deleted item.
                 setDeleteBusy(true);
+                const here = window.location.hash;
                 let out: Awaited<ReturnType<typeof c.deleteItem>>;
                 try {
                   out = await c.deleteItem(id);
@@ -472,12 +471,17 @@ export function ItemSheet({ s, id }: { s: AppState; id: string }) {
                   setDeleteBusy(false);
                 }
                 setDeleting(false);
-                if (!out.ok)
-                  return setMessage(
-                    t("delete_failed", { error: out.error === "waiting" ? t("delete_waiting") : errorText(out.error) })
-                  );
+                if (!out.ok) {
+                  const failed = t("delete_failed", {
+                    error: out.error === "waiting" ? t("delete_waiting") : errorText(t, out.error),
+                  });
+                  // Back can leave the sheet while the delete is being sent.
+                  if (mounted.current) setMessage(failed);
+                  else c.showToast(t("item_action", { item, action: failed }));
+                  return;
+                }
                 c.showToast(t("toast_deleted", { item }));
-                window.location.hash = "#/inventory";
+                replaceScreen(here, "#/inventory");
               }}
             >
               {t("delete")}

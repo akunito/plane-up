@@ -4,6 +4,7 @@
 import { Fragment, createContext, useContext, useEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import type { ItemState, Level } from "@plane/inventory";
+import { useBackLayer } from "./back";
 import type { Controller } from "./controller";
 import type { Key, Locale, T } from "./i18n";
 import { ago } from "./i18n";
@@ -366,9 +367,12 @@ export function ItemControl({ data, state, onRecount }: { data: ItemData; state:
 
 // ---------------------------------------------------------------- dialog
 
-/** A modal sheet: focus moves in, Escape and the backdrop close it, focus returns to the opener. */
+/** A modal sheet: focus moves in, Escape, the backdrop and Back close it, focus returns to the opener. */
 export function Dialog({ title, onClose, children }: { title: string; onClose: () => void; children: ReactNode }) {
   const ref = useRef<HTMLDivElement>(null);
+  // Closed, it unmounts, and that takes its history entry back. One that refuses to close on Back (a delete being
+  // sent) stays without an entry.
+  useBackLayer(onClose);
   useEffect(() => {
     const opener = document.activeElement as HTMLElement | null;
     const first = ref.current?.querySelector<HTMLElement>("input, select, button");

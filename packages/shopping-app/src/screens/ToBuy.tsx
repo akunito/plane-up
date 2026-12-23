@@ -9,7 +9,7 @@ import type { Key } from "../i18n";
 import { prefs } from "../store";
 import { Ago, Icon, Rich, StateBadge, useCtx, useTick } from "../ui";
 import { Thumb } from "../photo-view";
-import { ArrivalDialog, BottomBar, OrderDialog, QueueStatus, Tabs, WorkspacePicker } from "./common";
+import { ArrivalDialog, BottomBar, OrderDialog, QueueStatus, Tabs, WorkspacePicker, errorText } from "./common";
 
 const GROUPINGS: readonly Grouping[] = ["category", "store", "list", "urgency"];
 
@@ -95,7 +95,13 @@ export function ToBuy({ s }: { s: AppState }) {
       <div className="toolbar">
         <label className="select">
           <span className="visually-hidden">{t("group_by", { grouping: "" })}</span>
-          <select value={grouping} onChange={(e) => void c.setGrouping(e.target.value as Grouping)}>
+          <select
+            value={grouping}
+            onChange={async (e) => {
+              const out = await c.setGrouping(e.target.value as Grouping);
+              if (!out.ok) c.showToast(t("save_failed", { error: errorText(t, out.error) }));
+            }}
+          >
             {GROUPINGS.map((g) => (
               <option key={g} value={g}>
                 {t("group_by", { grouping: t(`grouping_${g}`) })}

@@ -71,6 +71,10 @@ export class FakeApi {
   me = ME;
   /** The lists that person can see; null = all of them. */
   visible: string[] | null = null;
+  /** The person's stored preferences: a PUT replaces them whole, as the server does. */
+  preferences: unknown = { category_order: [], default_grouping: "category" };
+  /** Workspace admins outside the project Home. */
+  adminsOutside = 0;
   /** GET lists/ answers this status instead. */
   listsStatus: number | null = null;
   /** GET lists/<id>/items/ answers 200 with an empty object. */
@@ -229,7 +233,14 @@ export class FakeApi {
         {
           me: this.me,
           projects: [
-            { id: PROJECT, name: "Home", identifier: "H", network: 0, members: [ME, BO], admins_outside: 0 },
+            {
+              id: PROJECT,
+              name: "Home",
+              identifier: "H",
+              network: 0,
+              members: [ME, BO],
+              admins_outside: this.adminsOutside,
+            },
             { id: SECRET, name: "Me", identifier: "M", network: 0, members: [ME], admins_outside: 0 },
           ],
           lists: Object.entries(LISTS)
@@ -246,7 +257,7 @@ export class FakeApi {
       ];
     }
     if (p.endsWith("/inventory/preferences/"))
-      return [200, method === "PUT" ? body : { category_order: [], default_grouping: "category" }];
+      return [200, method === "PUT" ? (this.preferences = body) : this.preferences];
     if (p.endsWith("/inventory/shopping-list/")) {
       const items = [...this.data].filter(([, d]) => this.sees(d.list)).map(([id]) => this.payload(id));
       const rows = items.filter((i) => i.to_buy > 0);

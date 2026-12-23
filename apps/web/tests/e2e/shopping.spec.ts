@@ -77,6 +77,9 @@ async function recount(page: Page, name: string, from: number, to: number) {
   await settled(page);
 }
 
+const orderButton = (page: Page) => page.getByRole("button", { name: "Protein: Mark ordered" });
+const openDialog = (page: Page) => page.getByRole("dialog");
+
 test.describe("shopping app @shopping", () => {
   test.skip(!INV, "the image under test has no shopping app (seed-qa.sh decides from the image tag)");
   test.use({ storageState: authFile("qa-inv-ana") });
@@ -259,6 +262,11 @@ test.describe("shopping app @shopping", () => {
       .click();
     await expect(page.getByText(`${name}: deleted.`)).toBeVisible();
     await expect(page).toHaveURL(/#\/inventory$/);
+    // APLANE-90: the inventory took the dialog's entry, so one Back is the item's own screen, not a dead copy of it.
+    expect(await page.evaluate(() => history.state?.planeNav ?? false)).toBe(false);
+    await page.goBack();
+    await expect(page).toHaveURL(new RegExp(`#/item/${id}$`));
+    expect(await page.evaluate(() => history.state?.planeNav ?? false)).toBe(false);
     const left = await (
       await page.request.get(`/api/workspaces/qa-inv/inventory/suggestions/?q=${encodeURIComponent(name)}`)
     ).json();
@@ -1002,6 +1010,127 @@ test.describe("shopping app @shopping", () => {
     await page.waitForTimeout(300);
     await expect(page).toHaveURL(/\/shopping\/#\/$/);
     await expect(page.getByRole("checkbox", { name: "Milk: bought" })).toBeVisible();
+  });
+
+  test.describe("APLANE-90: Back and an open dialog", () => {
+    /** The list, reached from the inventory: with nothing open and nothing dead, one Back goes there. */
+    async function list(page: Page) {
+      await open(page, "#/inventory");
+      await page.getByRole("link", { name: "Shopping", exact: true }).click();
+      await expect(orderButton(page)).toBeVisible();
+    }
+    async function oneBackLeaves(page: Page) {
+      await expect(page).toHaveURL(/#\/$/);
+      await page.goBack();
+      await expect(page).toHaveURL(/#\/inventory$/);
+      await expect(page.getByRole("region", { name: "Groceries" })).toBeVisible();
+    }
+
+    test("Back closes it on the same screen, again and again; the next Back leaves", async ({ page }) => {
+      await list(page);
+      for (let i = 0; i < 2; i++) {
+        /* oxlint-disable no-await-in-loop -- one dialog at a time */
+        await orderButton(page).click();
+        await expect(openDialog(page)).toBeVisible();
+        await page.goBack();
+        await expect(openDialog(page)).toHaveCount(0);
+        await expect(orderButton(page)).toBeFocused();
+        /* oxlint-enable no-await-in-loop */
+      }
+      await oneBackLeaves(page);
+    });
+
+    test("closed by hand it goes back once: Escape plus two taps in one task", async ({ page }) => {
+      await list(page);
+      await orderButton(page).click();
+      // All in one task: however many of them reach the dialog, one traversal is started, after the task. jsdom
+      // coalesces two back() calls, Chromium does not.
+      await openDialog(page).evaluate((el: HTMLElement) => {
+        const backdrop = el.parentElement!;
+        el.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+        backdrop.click();
+        backdrop.click();
+      });
+      await expect(openDialog(page)).toHaveCount(0);
+      await page.waitForTimeout(300);
+      await oneBackLeaves(page);
+    });
+
+    test("opened again while the last one's entry is being gone back over, it stays open", async ({ page }) => {
+      await list(page);
+      await orderButton(page).click();
+      await page.evaluate(async () => {
+        const opener = document.querySelector<HTMLElement>('button[aria-label="Protein: Mark ordered"]')!;
+        const went = new Promise<void>((resolve) => {
+          const go = history.go.bind(history);
+          history.go = (n) => {
+            go(n);
+            resolve();
+          };
+        });
+        document.querySelector<HTMLElement>(".backdrop")!.click();
+        await went;
+        opener.click();
+      });
+      await page.waitForTimeout(300);
+      await expect(openDialog(page)).toBeVisible();
+      await page.goBack();
+      await expect(openDialog(page)).toHaveCount(0);
+      await oneBackLeaves(page);
+    });
+
+    test("a reload with it open leaves no dead entry", async ({ page }) => {
+      await list(page);
+      await orderButton(page).click();
+      await expect(openDialog(page)).toBeVisible();
+      await page.reload();
+      // Not expect.poll: going back over the entry may load the page again, which destroys the context it runs in.
+      await page.waitForFunction(() => !history.state?.planeNav);
+      await expect(orderButton(page)).toBeVisible();
+      await expect(openDialog(page)).toHaveCount(0);
+      await oneBackLeaves(page);
+    });
+
+    test("Back while a delete is being sent: it ends in the inventory without an entry more", async ({ page }) => {
+      const name = `QA e2e delete back ${Date.now()}`;
+      const api = `/api/workspaces/qa-inv/projects/${INV!.projects.HOME.id}/inventory`;
+      const res = await apiPost(page, `${api}/lists/${INV!.inventory.lists["Groceries"]}/items/`, { name });
+      const { id } = (await res.json()) as { id: string };
+      let answer!: () => void;
+      const held = new Promise<void>((r) => (answer = r));
+      await page.route(`**/inventory/items/${id}/`, async (route) => {
+        if (route.request().method() === "DELETE") await held;
+        await route.continue();
+      });
+      await list(page);
+      await page.evaluate((hash) => void (location.hash = hash), `#/item/${id}`);
+      await page.getByRole("button", { name: "Delete item" }).click();
+      const sent = page.waitForRequest((q) => q.method() === "DELETE");
+      await openDialog(page).getByRole("button", { name: "Delete" }).click();
+      await sent;
+      await page.goBack();
+      await expect(openDialog(page)).toBeVisible();
+      answer();
+      await expect(page).toHaveURL(/#\/inventory$/);
+      await expect(openDialog(page)).toHaveCount(0);
+      // It took the item's place. Not history.length: a pushed entry would take the place of the dialog's, still ahead.
+      await page.goBack();
+      await expect(orderButton(page)).toBeVisible();
+      await oneBackLeaves(page);
+    });
+
+    test("an address typed with it open closes it, and Back steps over its entry", async ({ page }) => {
+      await list(page);
+      await orderButton(page).click();
+      await expect(openDialog(page)).toBeVisible();
+      await page.evaluate(() => void (location.hash = "#/capture"));
+      await expect(page.getByRole("searchbox")).toBeVisible();
+      await expect(openDialog(page)).toHaveCount(0);
+      await page.goBack();
+      await expect(orderButton(page)).toBeVisible();
+      await expect.poll(() => page.evaluate(() => history.state?.planeNav ?? false)).toBe(false);
+      await oneBackLeaves(page);
+    });
   });
 
   test("a workspace guest has no access", async ({ browser }, info) => {
