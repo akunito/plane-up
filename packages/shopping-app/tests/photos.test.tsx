@@ -399,6 +399,7 @@ describe("what stays on the device", () => {
     const c = await open();
     const detach = c.attach(window);
     await act(async () => {
+      localStorage.removeItem("plane-shopping:user");
       window.dispatchEvent(
         new StorageEvent("storage", { key: "plane-shopping:user", oldValue: ME.id, newValue: null })
       );
@@ -644,13 +645,12 @@ describe("a photo that was only stale for a moment (N1, N2)", () => {
   it("a sign-out during the upload: nothing is held (F2)", async () => {
     const c = await open();
     const detach = c.attach(window);
-    onConfirm(
-      () =>
-        window.dispatchEvent(
-          new StorageEvent("storage", { key: "plane-shopping:user", oldValue: ME.id, newValue: null })
-        ),
-      true
-    );
+    onConfirm(() => {
+      localStorage.removeItem("plane-shopping:user");
+      window.dispatchEvent(
+        new StorageEvent("storage", { key: "plane-shopping:user", oldValue: ME.id, newValue: null })
+      );
+    }, true);
     await act(async () => void (await upload(c)));
     await tick();
     detach();

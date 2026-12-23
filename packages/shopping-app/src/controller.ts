@@ -190,6 +190,13 @@ export class Controller {
   private restarting: Promise<void> | null = null;
   /** Who the server said is signed in during this start (settings, then lists); null before it answered. */
   private confirmedUser: string | null = null;
+  /**
+   * Advances when the page stops being sure who is signed in (unconfirm), or the stored user changes while a start
+   * is still asking. A start or an offline opening that was waiting meanwhile begins again: its answer is about the
+   * person before the change. No start advances it for itself and then goes on, so a restart needs a new event; one
+   * that ends signed out does advance it (forgetPerson), and another start running then begins again once.
+   */
+  private epoch = 0;
   /** The photos kept on this device. Not in AppState: a thumbnail arriving must not render the whole list. */
   readonly photos: Photos;
 
@@ -268,11 +275,13 @@ export class Controller {
 
   private async startOnce(): Promise<void> {
     const client = this.client();
+    const epoch = this.epoch;
     this.confirmedUser = null;
     const settings = await requestJson<{
       id?: string;
       workspace?: { last_workspace_slug?: string | null; fallback_workspace_slug?: string | null };
     }>(client, "GET", "users/me/settings/");
+    if (this.epoch !== epoch) return this.startOnce(); // while asking who it is
     if (
       settings.kind === "failed" &&
       (settings.failure === "signed_out_app" || settings.failure === "signed_out_proxy")
@@ -285,7 +294,7 @@ export class Controller {
     // From here an offline fallback may open only this person's snapshot (phase 6 audit: a person who had
     // just signed in, then lost the network, was shown the previous person's lists and queue).
     this.confirmedUser = settings.body.id ?? null;
-    if (this.confirmedUser) this.photosOnlyOf(this.confirmedUser);
+    if (this.confirmedUser) this.rememberUser(this.confirmedUser);
     const workspaces = await requestJson<{ slug: string; name: string; role?: number }[]>(
       client,
       "GET",
@@ -349,13 +358,27 @@ export class Controller {
     await this.start();
   }
 
-  /** Someone else than the last person is signed in: whatever this start ends on, the last one's photos go. */
-  private photosOnlyOf(userId: string): void {
-    if (prefs.get("user") !== userId) this.photos.forget();
+  /**
+   * The server named who is signed in: a later offline start opens their snapshot and queue, and only theirs,
+   * whatever this start ends on (APLANE-89: stored only after the lists had loaded, a start that ended earlier
+   * left the previous person there, and the next offline start showed their list). Someone else than the last
+   * one: the last one's photos go; their queue stays stored.
+   */
+  private rememberUser(userId: string): void {
+    if (prefs.get("user") === userId) return;
+    this.photos.forget();
+    // Removed first: a write that fails (storage full; prefs.set does not say so) leaves nobody, and so no offline
+    // start, instead of the previous person. It protects against a failed write only: neither step is durable at
+    // once. Measured in Chromium: SIGKILL 2 s after the remove and write restored the old id, 8 s after kept the new.
+    prefs.set("user", null);
+    prefs.set("user", userId);
   }
 
   private async openWorkspace(): Promise<void> {
+    const epoch = this.epoch;
     const lists = await fetchLists(this.client());
+    // Before any exit and any write: a late answer brought the previous person back (APLANE-89 audit).
+    if (this.epoch !== epoch) return this.startOnce();
     // 403: a workspace guest, or not a member (guests have no access to inventory, brief).
     if (lists.kind === "refused" && lists.status === 403) {
       this.photos.forget();
@@ -367,10 +390,8 @@ export class Controller {
       if (lists.kind === "failed" && (await this.openOffline(lists.failure))) return;
       return this.leave({ phase: "error", connection: lists.kind === "failed" ? lists.failure : "refused" });
     }
-    this.photosOnlyOf(lists.body.me.id);
+    this.rememberUser(lists.body.me.id);
     prefs.set("slug", this.state.slug);
-    // Who used this device last: an offline start opens their snapshot and queue (and only theirs).
-    prefs.set("user", lists.body.me.id);
     this.confirmedUser = lists.body.me.id;
     if (lists.body.lists.length === 0) {
       this.openedOffline = false;
@@ -402,15 +423,20 @@ export class Controller {
         this.storeKey = key;
         if (store.volatile) this.set({ storageProblem: "volatile" });
       } catch (error) {
+        // Their unreadable queue is not for the next person to discard.
+        if (this.epoch !== epoch) return this.startOnce();
         if (error instanceof StoredQueueError)
           return this.set({ phase: error.reason === "newer" ? "newer" : "corrupt", lists: lists.body });
         throw error;
       }
     }
     // A "wrong_user" refusal was about another person's session; this is the owner's: try at once.
-    let queue = await this.store.read();
+    const opened = this.store;
+    let queue = await opened.read();
     if (queue.failure?.kind === "refused" && queue.failure.error === "wrong_user")
-      queue = await this.updateQueue(retryNow, this.store);
+      queue = await this.updateQueue(retryNow, opened);
+    // The last wait before openedOffline is cleared: cleared after an unconfirm(), nothing would probe again.
+    if (this.epoch !== epoch) return this.startOnce();
     this.set({ lists: lists.body, queue });
     // Also when the store was already open: a sign-out seen meanwhile (forgetPerson) let the photos go.
     this.photos.open(key);
@@ -420,8 +446,12 @@ export class Controller {
     // session of whoever is signed in now, and saved their lists under the previous person's key.
     this.openedOffline = false;
     const prefsOut = await fetchPreferences(this.client());
-    if (prefsOut.kind === "ok") this.set({ preferences: prefsOut.body });
+    if (prefsOut.kind === "ok" && this.ownsStore()) this.set({ preferences: prefsOut.body });
     await this.refresh();
+    // Another start overtook this one and closed the store or opened another: the screen is that one's. "ready" here
+    // was a blank page that never probed again, or took the "no connection" line off the next person's snapshot. Not
+    // ownsStore(): after a mere unconfirm() nobody else would end this start's "loading".
+    if (this.store !== opened) return;
     this.expireDone();
     this.set({ phase: "ready", offlineSince: null });
     this.saveSnapshot();
@@ -439,6 +469,7 @@ export class Controller {
     const userId = this.confirmedUser ?? prefs.get("user");
     const slug = this.state.slug || prefs.get("slug") || "";
     if (!userId || !slug) return false;
+    const epoch = this.epoch;
     const snap = await this.snapshots.load(userId, slug);
     if (!snap) return false;
     const key = `${userId}:${slug}`;
@@ -455,9 +486,9 @@ export class Controller {
       }
       this.store = store;
       this.storeKey = key;
-      this.photos.open(key);
       if (store.volatile) this.set({ storageProblem: "volatile" });
     } catch (error) {
+      if (this.epoch !== epoch) return this.openOffline(failure);
       if (error instanceof StoredQueueError) {
         this.set({ phase: error.reason === "newer" ? "newer" : "corrupt", lists: snap.lists as Lists });
         return true;
@@ -465,6 +496,8 @@ export class Controller {
       throw error;
     }
     const queue = await this.store.read();
+    if (this.epoch !== epoch) return this.openOffline(failure);
+    this.photos.open(key);
     this.openedOffline = true;
     this.set({
       slug,
@@ -503,6 +536,16 @@ export class Controller {
    */
   private forgetPerson(): void {
     prefs.set("user", null);
+    this.unconfirm();
+  }
+
+  /**
+   * forgetPerson without the stored user: another tab changed that, and may have stored who is signed in now.
+   * The screen and its open store stay as they are until the next probe (a focus, a poll, a tap): nothing is sent
+   * from them, and a tap goes into that store.
+   */
+  private unconfirm(): void {
+    this.epoch++;
     this.confirmedUser = null;
     this.openedOffline = true;
     this.photos.forget();
@@ -545,7 +588,10 @@ export class Controller {
     this.restarting ??= (async () => {
       try {
         const client = this.client();
-        const probe = await requestJson(client, "GET", "users/me/settings/");
+        const epoch = this.epoch;
+        const probe = await requestJson<{ id?: string }>(client, "GET", "users/me/settings/");
+        // The stored user changed while asking: this answer names nobody; a full start asks again.
+        if (this.epoch !== epoch) return await this.startOnce();
         if (probe.kind === "failed" && (probe.failure === "signed_out_app" || probe.failure === "signed_out_proxy")) {
           // The network is back but the session is gone (a proxy session expired meanwhile): ask to sign in
           // rather than show "No connection" for ever while taps pile up (phase 6 audit). signedOut() leaves
@@ -555,6 +601,9 @@ export class Controller {
           return;
         }
         if (probe.kind !== "ok") return; // still offline: stay on the snapshot
+        // Here too: if the network drops again before startOnce's own answer, its offline fallback opens this
+        // person's snapshot.
+        if (probe.body.id) this.rememberUser(probe.body.id);
         // openedOffline stays set until openWorkspace holds the confirmed person's store.
         await this.startOnce();
         // A start that ended on another screen (no access, no inventory, an error) is not offline any more;
@@ -636,7 +685,8 @@ export class Controller {
     for (const [id, s] of Object.entries(this.state.queue.known)) revsAtStart[id] = s.rev;
     const out = await fetchShoppingList(this.client());
     // A workspace switch while it was in flight: the answer belongs to the other workspace's queue.
-    if (this.store !== target) return;
+    // Nor after an unconfirm(): it may have been answered for the next person.
+    if (this.store !== target || !this.ownsStore()) return;
     if (out.kind !== "ok") return this.set({ connection: out.kind === "failed" ? out.failure : "refused" });
     const payloads = [...out.list.items, ...(out.list.on_the_way_items ?? [])] as unknown as ItemData[];
     await this.updateQueue((s) => refreshed(s, payloads), target);
@@ -667,7 +717,8 @@ export class Controller {
     if (!target) return;
     const startedAt = this.now();
     const out = await fetchListItems(this.client(), list.project, listId);
-    if (this.store !== target) return;
+    // Nor after an unconfirm(): it may have been answered for the next person.
+    if (this.store !== target || !this.ownsStore()) return;
     if (out.kind !== "ok") return this.set({ connection: out.kind === "failed" ? out.failure : "refused" });
     const payloads = out.items as unknown as ItemData[];
     await this.updateQueue((s) => refreshed(s, payloads), target);
@@ -699,7 +750,7 @@ export class Controller {
     const target = this.store;
     const startedAt = this.now();
     const out = await fetchSuggestions(this.client(), query);
-    if (!target || this.store !== target) return null;
+    if (!target || this.store !== target || !this.ownsStore()) return null; // as in refreshOnce
     if (out.kind !== "ok") {
       this.set({ connection: out.kind === "failed" ? out.failure : "refused" });
       return null;
@@ -1128,9 +1179,11 @@ export class Controller {
     };
     // The main app's sign-out clears the last user (same origin): this page is no longer sure whose it is.
     const onStorage = (e: StorageEvent) => {
-      // Cleared (a sign-out), or another tab confirmed someone else.
-      if (e.key === "plane-shopping:user" && this.confirmedUser && e.newValue !== this.confirmedUser)
-        this.forgetPerson();
+      if (e.key !== "plane-shopping:user") return;
+      if (!this.confirmedUser) this.epoch++;
+      // Cleared (a sign-out), or another tab confirmed someone else. What is stored now, not e.newValue: another
+      // tab's remove and write of this same person is two events.
+      else if (prefs.get("user") !== this.confirmedUser) this.unconfirm();
     };
     win.addEventListener("focus", onFocus);
     win.addEventListener("online", onOnline);

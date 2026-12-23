@@ -29,6 +29,21 @@ type TUserErrorStatus = {
   message: string;
 };
 
+/**
+ * The shopping app (/shopping/, same origin) opens offline as the last user stored here. Someone else signed in
+ * without a sign-out, and only the main app knows it yet: forget that user, or an offline start shows their list
+ * (APLANE-89). Only the key goes: their unsent queue waits for them, and the shopping app deletes the photos itself
+ * when it starts without a stored user.
+ */
+function forgetOtherShoppingUser(userId: string): void {
+  try {
+    const stored = localStorage.getItem("plane-shopping:user");
+    if (stored && stored !== userId) localStorage.removeItem("plane-shopping:user");
+  } catch {
+    // storage blocked: the main app must start anyway
+  }
+}
+
 export interface IUserStore {
   // observables
   isAuthenticated: boolean;
@@ -117,6 +132,7 @@ export class UserStore implements IUserStore {
       });
       const user = await this.userService.currentUser();
       if (user && user?.id) {
+        forgetOtherShoppingUser(user.id);
         await Promise.all([
           this.userProfile.fetchUserProfile(),
           this.userSettings.fetchCurrentUserSettings(),

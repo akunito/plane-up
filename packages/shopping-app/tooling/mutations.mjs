@@ -149,9 +149,9 @@ const M = [
   ],
   // The audit of APLANE-84.
   [
-    "M1 someone else's photos stay when the start ends early",
+    "M1, APLANE-89 a start that ends early leaves the previous person stored, and their photos",
     "src/controller.ts",
-    "if (this.confirmedUser) this.photosOnlyOf(this.confirmedUser);",
+    "if (this.confirmedUser) this.rememberUser(this.confirmedUser);",
     "",
   ],
   [
@@ -290,6 +290,126 @@ const M = [
     "src/screens/ToBuy.tsx",
     'row.data.photo ? "row has-photo" : "row"} data',
     '"row has-photo"} data',
+  ],
+  [
+    "APLANE-89 the new person is stored without removing the previous one first",
+    "src/controller.ts",
+    'prefs.set("user", null);\n    prefs.set("user", userId);',
+    'prefs.set("user", userId);',
+  ],
+  [
+    "APLANE-89 the reconnect's first answer does not store who is signed in",
+    "src/controller.ts",
+    "if (probe.body.id) this.rememberUser(probe.body.id);",
+    "",
+  ],
+  [
+    "APLANE-89 a tab still open as the previous person erases the new one",
+    "src/controller.ts",
+    'else if (prefs.get("user") !== this.confirmedUser) this.unconfirm();',
+    'else if (prefs.get("user") !== this.confirmedUser) this.forgetPerson();',
+  ],
+  [
+    "APLANE-89 the stored person is not replaced",
+    "src/controller.ts",
+    'if (prefs.get("user") === userId) return;',
+    'if (prefs.get("user")) return;',
+  ],
+  [
+    "APLANE-89 epoch: the settings answer",
+    "src/controller.ts",
+    "if (this.epoch !== epoch) return this.startOnce(); // while asking who it is",
+    "",
+  ],
+  [
+    "APLANE-89 S1 epoch: the lists answer",
+    "src/controller.ts",
+    "if (this.epoch !== epoch) return this.startOnce();\n    // 403",
+    "// 403",
+  ],
+  [
+    "APLANE-89 epoch: an unreadable store",
+    "src/controller.ts",
+    "if (this.epoch !== epoch) return this.startOnce();\n        if (error",
+    "if (error",
+  ],
+  [
+    "APLANE-89 S2 epoch: the store opening",
+    "src/controller.ts",
+    "if (this.epoch !== epoch) return this.startOnce();\n    this.set({ lists",
+    "this.set({ lists",
+  ],
+  [
+    "APLANE-89 epoch: the reconnect's probe",
+    "src/controller.ts",
+    "if (this.epoch !== epoch) return await this.startOnce();",
+    "",
+  ],
+  [
+    "APLANE-89 epoch: the offline start's unreadable store",
+    "src/controller.ts",
+    "if (this.epoch !== epoch) return this.openOffline(failure);\n      if (error",
+    "if (error",
+  ],
+  [
+    "APLANE-89 epoch: the offline start's store",
+    "src/controller.ts",
+    "if (this.epoch !== epoch) return this.openOffline(failure);\n    this.photos.open",
+    "this.photos.open",
+  ],
+  [
+    "APLANE-89 a change while nobody is confirmed is not counted",
+    "src/controller.ts",
+    "if (!this.confirmedUser) this.epoch++;\n",
+    "if (!this.confirmedUser) return;\n",
+  ],
+  [
+    "APLANE-89 another tab's remove and write of the same person unconfirms this one",
+    "src/controller.ts",
+    'else if (prefs.get("user") !== this.confirmedUser)',
+    "else if (e.newValue !== this.confirmedUser)",
+  ],
+  [
+    "APLANE-89 late preferences are kept",
+    "src/controller.ts",
+    'prefsOut.kind === "ok" && this.ownsStore()',
+    'prefsOut.kind === "ok"',
+  ],
+  [
+    "APLANE-89 a late to-buy list is kept",
+    "src/controller.ts",
+    'if (this.store !== target || !this.ownsStore()) return;\n    if (out.kind !== "ok") return this.set({ connection: out.kind === "failed" ? out.failure : "refused" });\n    const payloads = [',
+    'if (this.store !== target) return;\n    if (out.kind !== "ok") return this.set({ connection: out.kind === "failed" ? out.failure : "refused" });\n    const payloads = [',
+  ],
+  [
+    "APLANE-89 a list's late items are kept",
+    "src/controller.ts",
+    'if (this.store !== target || !this.ownsStore()) return;\n    if (out.kind !== "ok") return this.set({ connection: out.kind === "failed" ? out.failure : "refused" });\n    const payloads = out',
+    'if (this.store !== target) return;\n    if (out.kind !== "ok") return this.set({ connection: out.kind === "failed" ? out.failure : "refused" });\n    const payloads = out',
+  ],
+  [
+    "APLANE-89 a late search answer is kept",
+    "src/controller.ts",
+    "if (!target || this.store !== target || !this.ownsStore()) return null;",
+    "if (!target || this.store !== target) return null;",
+  ],
+  [
+    "APLANE-89 F1 an overtaken start sets ready over the other's screen",
+    "src/controller.ts",
+    "    if (this.store !== opened) return;\n",
+    "",
+  ],
+  [
+    "APLANE-89 F1 an overtaken start goes on when the other opened its own store",
+    "src/controller.ts",
+    "if (this.store !== opened) return;",
+    "if (!this.store) return;",
+  ],
+  [
+    "APLANE-89 an overtaken offline start opens the previous person's photos",
+    "src/controller.ts",
+    "    const queue = await this.store.read();\n    if (this.epoch",
+    "    this.photos.open(key);\n    const queue = await this.store.read();\n    if (this.epoch",
   ],
 ];
 
