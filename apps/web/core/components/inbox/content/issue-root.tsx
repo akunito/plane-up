@@ -80,17 +80,24 @@ export const InboxIssueMainContent = observer(function InboxIssueMainContent(pro
           });
         }
       },
-      update: async (_workspaceSlug: string, _projectId: string, _issueId: string, data: Partial<TIssue>) => {
+      update: async (
+        _workspaceSlug: string,
+        _projectId: string,
+        _issueId: string,
+        data: Partial<TIssue>,
+        isQuiet?: boolean
+      ) => {
         try {
           await inboxIssue.updateIssue(data);
-          return true;
-        } catch (_error) {
-          setToast({
-            title: "Work item update failed",
-            type: TOAST_TYPE.ERROR,
-            message: "Work item update failed",
-          });
-          return false;
+          return { isSaved: true };
+        } catch (error: any) {
+          if (!isQuiet)
+            setToast({
+              title: "Work item update failed",
+              type: TOAST_TYPE.ERROR,
+              message: "Work item update failed",
+            });
+          return { isSaved: false, status: error?.status };
         }
       },
       // oxlint-disable-next-line no-shadow
@@ -137,14 +144,9 @@ export const InboxIssueMainContent = observer(function InboxIssueMainContent(pro
             fileAssetType={EFileAssetType.ISSUE_DESCRIPTION}
             initialValue={issue.description_html ?? "<p></p>"}
             key={issue.id}
-            onSubmit={async (value, isMigrationUpdate) => {
-              if (!issue.id || !issue.project_id) return;
-              const isUpdated = await issueOperations.update(workspaceSlug, issue.project_id, issue.id, {
-                description_html: value.description_html,
-                ...(isMigrationUpdate ? { skip_activity: "true" } : {}),
-              });
-              if (!isUpdated) throw new Error("The description was not saved");
-            }}
+            onSubmit={(data, isRetry) =>
+              issueOperations.update(workspaceSlug, issue.project_id ?? projectId, issue.id ?? "", data, isRetry)
+            }
             projectId={issue.project_id}
             setIsSubmitting={(value) => setStatus("description", value)}
             workspaceSlug={workspaceSlug}

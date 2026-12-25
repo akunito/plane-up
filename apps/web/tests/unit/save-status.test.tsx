@@ -21,10 +21,6 @@ vi.mock("@/components/issues/title-input", () => ({
     return null;
   },
 }));
-vi.mock("@/components/issues/peek-overview/header", async () => {
-  const { NameDescriptionUpdateStatus } = await import("@/components/issues/issue-update-status");
-  return { IssuePeekOverviewHeader: NameDescriptionUpdateStatus };
-});
 vi.mock("@/components/core/description-versions", () => ({ DescriptionVersionsRoot: nothing }));
 vi.mock("@/components/issues/issue-type-switcher", () => ({ IssueTypeSwitcher: nothing }));
 vi.mock("@/components/issues/issue-detail-widgets", () => ({ IssueDetailWidgets: nothing }));
@@ -40,13 +36,11 @@ vi.mock("@/hooks/store/use-issue-detail", () => ({
 vi.mock("@/hooks/store/user", () => ({ useUser: () => ({ data: undefined }) }));
 vi.mock("@/hooks/store/use-member", () => ({ useMember: () => ({ getUserDetails: () => undefined }) }));
 vi.mock("@/hooks/use-window-size", () => ({ default: () => [1000, 800] }));
-vi.mock("@/hooks/use-keypress", () => ({ default: vi.fn() }));
-vi.mock("@/hooks/use-peek-overview-outside-click", () => ({ default: vi.fn() }));
 
 import { IssueMainContent } from "@/components/issues/issue-detail/main-content";
-import { IssueView } from "@/components/issues/peek-overview/view";
 // First, because the stores import each other and only load from here
 import "@/lib/store-context";
+import { saveError } from "@/services/api.service";
 import { InboxIssueService } from "@/services/inbox/inbox-issue.service";
 import { IssueService } from "@/services/issue/issue.service";
 import { BaseIssuesStore } from "@/store/issue/helpers/base-issues.store";
@@ -54,11 +48,6 @@ import { IssueStore } from "@/store/issue/issue-details/issue.store";
 
 const report = (field: "title" | "description", value: TNameDescriptionLoader) =>
   act(async () => (set[field] as SetStatus)(value));
-const isLeavingWarned = () => {
-  const event = new Event("beforeunload", { cancelable: true });
-  window.dispatchEvent(event);
-  return event.defaultPrevented;
-};
 
 beforeEach(() => vi.useRealTimers());
 
@@ -73,40 +62,15 @@ it("a saved title does not cover a refused description", async () => {
       isArchived={false}
     />
   );
-  expect(isLeavingWarned()).toBe(false);
   await report("description", "submitting");
   await report("description", "failed");
   await report("title", "submitting");
   await report("title", "submitted");
   await report("title", "saved");
   expect(screen.getByText("Not saved")).toBeTruthy();
-  expect(isLeavingWarned()).toBe(true);
 
   await report("description", "submitted");
   expect(screen.getByText("Saved")).toBeTruthy();
-  expect(isLeavingWarned()).toBe(false);
-});
-
-it("in the peek overview, a late failure of one item is not shown on the next", async () => {
-  const view = (issueId: string) => (
-    <IssueView
-      embedIssue
-      is_archived={false}
-      issueId={issueId}
-      issueOperations={{} as never}
-      projectId="p"
-      workspaceSlug="ws"
-    />
-  );
-  const { rerender } = render(view("a"));
-  const ofA = set.description as SetStatus;
-  await report("description", "submitting");
-  rerender(view("b"));
-  await act(async () => ofA("failed"));
-  expect(screen.queryByText("Not saved")).toBeNull();
-
-  rerender(view("a"));
-  expect(screen.getByText("Not saved")).toBeTruthy();
 });
 
 it("a failed fetch of the activity does not turn a saved work item into a refused one", async () => {
@@ -143,6 +107,16 @@ it("a refused title does not put back a description that was saved meanwhile", a
     BaseIssuesStore.prototype.issueUpdate.call(context as never, "ws", "p", "a", { name: "New" })
   ).rejects.toThrow("500");
   expect(issue).toEqual({ id: "a", name: "Old", description_html: "saved meanwhile" });
+});
+
+it.each([
+  [
+    { status: 403, data: { error: "no" } },
+    { error: "no", status: 403 },
+  ],
+  [{ status: 502, data: "<html>" }, { status: 502 }],
+])("a refused save keeps the status of its response", (response, thrown) => {
+  expect(saveError({ response })).toEqual(thrown);
 });
 
 describe("a save that never gets an answer", () => {

@@ -67,7 +67,8 @@ const type = (text: string) => act(async () => editorRef.current?.setEditorValue
 const html = () => document.querySelector(".ProseMirror")?.innerHTML ?? "";
 
 beforeEach(() => {
-  onSubmit.mockReset();
+  onSubmit.mockReset().mockResolvedValue({ isSaved: true });
+  setIsSubmitting.mockReset();
   vi.useFakeTimers();
   document.elementFromPoint ??= () => null;
   Range.prototype.getClientRects ??= () => [] as unknown as DOMRectList;
@@ -75,19 +76,19 @@ beforeEach(() => {
 });
 afterEach(() => vi.useRealTimers());
 
-it("shows a newer text that arrives before anybody typed, and saves neither it nor the older one", async () => {
+it("block ids that the editor adds are not saved over a newer text from outside", async () => {
   const { rerender } = render(description("r1", "<p>old</p>"));
   await wait(100);
-  expect(html()).toContain("old");
+  expect(setIsSubmitting).toHaveBeenCalledWith("submitting");
   rerender(description("r1", "<p>newer</p>"));
   await wait(3000);
-  expect(html()).toContain("newer");
-  for (const [value] of onSubmit.mock.calls) expect(value.description_html).not.toContain("old");
+  expect(onSubmit).not.toHaveBeenCalled();
+  expect(html()).toContain("old");
 });
 
 it("opened again during a held save, the editor holds the words that are not saved yet", async () => {
   let finish = () => {};
-  onSubmit.mockImplementationOnce(() => new Promise<void>((resolve) => (finish = resolve)));
+  onSubmit.mockImplementationOnce(() => new Promise((resolve) => (finish = () => resolve({ isSaved: true }))));
   const { unmount } = render(description("r2", "<p>old</p>"));
   await wait(100);
   await type("one ");

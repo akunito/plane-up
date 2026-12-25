@@ -4,7 +4,7 @@
  * See the LICENSE file for details.
  */
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { observer } from "mobx-react";
 import { useTranslation } from "@plane/i18n";
 import type { TNameDescriptionLoader } from "@plane/types";
@@ -47,14 +47,14 @@ export const IssueTitleInput = observer(function IssueTitleInput(props: IssueTit
   const queue = useAutosave({
     id: `title:${issueId}`,
     value: value ?? "",
-    send: async (edit) => {
-      if (!(await issueOperations.update(workspaceSlug, projectId, issueId, { name: edit.text })))
-        throw new Error("The title was not saved");
-    },
+    send: (edit, isRetry) => issueOperations.update(workspaceSlug, projectId, issueId, { name: edit.text }, isRetry),
     report: setIsSubmitting,
-    onOutsideValue: (newTitle) => setTitle(newTitle),
   });
-  const [title, setTitle] = useState(queue.unsaved?.text ?? queue.saved);
+  const [title, setTitle] = useState(queue.unsaved?.text ?? value ?? "");
+
+  useEffect(() => {
+    if (!queue.unsaved) setTitle(value ?? "");
+  }, [queue, value]);
 
   const handleTitleChange = (e: React.ChangeEvent<HTMLTextAreaElement>) => {
     const newTitle = e.target.value;
@@ -86,7 +86,7 @@ export const IssueTitleInput = observer(function IssueTitleInput(props: IssueTit
           onFocus={() => setIsLengthVisible(true)}
           onBlur={() => {
             setIsLengthVisible(false);
-            setTitle(title.trim() || queue.saved);
+            setTitle(title.trim() || (queue.unsaved?.text ?? queue.saved));
           }}
         />
         <div

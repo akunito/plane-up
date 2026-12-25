@@ -4,16 +4,16 @@
  * See the LICENSE file for details.
  */
 
-import { useRef } from "react";
 import { observer } from "mobx-react";
 // plane imports
 import type { EditorRefApi, TExtensions } from "@plane/editor";
 import { useTranslation } from "@plane/i18n";
-import type { EFileAssetType, TNameDescriptionLoader } from "@plane/types";
+import type { EFileAssetType, TIssue, TNameDescriptionLoader } from "@plane/types";
 import { getDescriptionPlaceholderI18n } from "@plane/utils";
 // components
 import { RichTextEditor } from "@/components/editor/rich-text";
 // hooks
+import type { TSaveResult } from "@/hooks/use-autosave";
 import { useAutosave } from "@/hooks/use-autosave";
 import { useEditorAsset } from "@/hooks/store/use-editor-asset";
 import { useWorkspace } from "@/hooks/store/use-workspace";
@@ -56,15 +56,9 @@ type Props = {
    */
   key: string;
   /**
-   * @description Submit handler, saves the description. It must reject when the save failed: resolving means "saved"
+   * @description Submit handler, saves the description. It tells the user about a failure, unless it is a retry
    */
-  onSubmit: (
-    value: {
-      description_html: string;
-      description_json: object | undefined;
-    },
-    isMigrationUpdate?: boolean
-  ) => Promise<void>;
+  onSubmit: (data: Partial<TIssue>, isRetry: boolean) => Promise<TSaveResult>;
   /**
    * @description Placeholder, if not provided, the placeholder will be the default placeholder
    */
@@ -112,20 +106,14 @@ export const DescriptionInput = observer(function DescriptionInput(props: Props)
     swrDescription,
     workspaceSlug,
   } = props;
-  // refs
-  const localEditorRef = useRef<EditorRefApi>(null);
-  const hasTyped = useRef(false);
+  // The empty document, so that an empty value compares equal to what the editor makes of it
+  const value = initialValue?.trim() ? initialValue : "<p></p>";
   const queue = useAutosave({
     id: `description:${entityId}`,
-    // The empty document, so that a value from outside compares equal to what the editor makes of it
-    value: initialValue?.trim() ? initialValue : "<p></p>",
-    send: (edit) =>
-      onSubmit({ description_html: edit.text, description_json: edit.json }, edit.isMigrationUpdate ?? false),
+    value,
+    send: (edit, isRetry) =>
+      onSubmit({ description_html: edit.text, ...(edit.isMigrationUpdate ? { skip_activity: "true" } : {}) }, isRetry),
     report: setIsSubmitting,
-    onOutsideValue: (value) => {
-      // The editor reads its value only once. Left with the older text, the next key would save that over the newer one.
-      if (!hasTyped.current) (editorRef ?? localEditorRef).current?.setEditorValue(value);
-    },
   });
   // store hooks
   const { getWorkspaceBySlug } = useWorkspace();
@@ -141,19 +129,18 @@ export const DescriptionInput = observer(function DescriptionInput(props: Props)
     <RichTextEditor
       key={entityId}
       editable={!disabled}
-      ref={editorRef ?? localEditorRef}
+      ref={editorRef}
       id={entityId}
       issueSequenceId={issueSequenceId}
       disabledExtensions={disabledExtensions}
-      initialValue={queue.unsaved?.text ?? queue.saved}
+      initialValue={queue.unsaved?.text ?? value}
       value={swrDescription ?? null}
       workspaceSlug={workspaceSlug}
       workspaceId={workspaceDetails.id}
       projectId={projectId}
       dragDropEnabled
-      onChange={(description_json, description_html, options) => {
-        if (!options?.isMigrationUpdate) hasTyped.current = true;
-        queue.change({ text: description_html, json: description_json, isMigrationUpdate: options?.isMigrationUpdate });
+      onChange={(_description_json, description_html, options) => {
+        queue.change({ text: description_html, isMigrationUpdate: options?.isMigrationUpdate });
       }}
       placeholder={placeholder ?? ((isFocused, value) => t(getDescriptionPlaceholderI18n(isFocused, value)))}
       searchMentionCallback={async (payload) =>

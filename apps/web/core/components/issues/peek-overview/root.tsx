@@ -75,19 +75,26 @@ export const IssuePeekOverview = observer(function IssuePeekOverview(props: IWor
           console.error("Error fetching the parent issue", error);
         }
       },
-      update: async (workspaceSlug: string, projectId: string, issueId: string, data: Partial<TIssue>) => {
-        if (!issues?.updateIssue) return false;
+      update: async (
+        workspaceSlug: string,
+        projectId: string,
+        issueId: string,
+        data: Partial<TIssue>,
+        isQuiet?: boolean
+      ) => {
+        if (!issues?.updateIssue) return { isSaved: false };
         try {
           await issues.updateIssue(workspaceSlug, projectId, issueId, data);
           void fetchActivities(workspaceSlug, projectId, issueId);
-          return true;
-        } catch (_error) {
-          setToast({
-            title: t("toast.error"),
-            type: TOAST_TYPE.ERROR,
-            message: t("entity.update.failed", { entity: t("issue.label", { count: 1 }) }),
-          });
-          return false;
+          return { isSaved: true };
+        } catch (error: any) {
+          if (!isQuiet)
+            setToast({
+              title: t("toast.error"),
+              type: TOAST_TYPE.ERROR,
+              message: t("entity.update.failed", { entity: t("issue.label", { count: 1 }) }),
+            });
+          return { isSaved: false, status: error?.status };
         }
       },
       remove: async (workspaceSlug: string, projectId: string, issueId: string) => {

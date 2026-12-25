@@ -14,6 +14,12 @@ import { create, isCancel } from "axios";
  */
 export const SAVE_TIMEOUT = 30_000;
 
+/** The body of a refused save with its status, which decides whether the autosave tries again */
+export const saveError = (error: any) => {
+  const { data, status } = error?.response ?? {};
+  return { ...(typeof data === "object" ? data : {}), status };
+};
+
 /**
  * Make sure a rejected request always carries a `response.data` (APLANE-36).
  *

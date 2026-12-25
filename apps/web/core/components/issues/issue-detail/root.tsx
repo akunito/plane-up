@@ -22,6 +22,7 @@ import { useIssueDetail } from "@/hooks/store/use-issue-detail";
 import { useIssues } from "@/hooks/store/use-issues";
 import { useUserPermissions } from "@/hooks/store/user";
 import { useAppRouter } from "@/hooks/use-app-router";
+import type { TSaveResult } from "@/hooks/use-autosave";
 // local components
 import { IssuePeekOverview } from "../peek-overview";
 import { IssueMainContent } from "./main-content";
@@ -29,8 +30,14 @@ import { IssueDetailsSidebar } from "./sidebar";
 
 export type TIssueOperations = {
   fetch: (workspaceSlug: string, projectId: string, issueId: string, loader?: boolean) => Promise<void>;
-  /** Reports a failure itself, then resolves to false */
-  update: (workspaceSlug: string, projectId: string, issueId: string, data: Partial<TIssue>) => Promise<boolean>;
+  /** Tells the user about a failure itself, unless isQuiet */
+  update: (
+    workspaceSlug: string,
+    projectId: string,
+    issueId: string,
+    data: Partial<TIssue>,
+    isQuiet?: boolean
+  ) => Promise<TSaveResult>;
   remove: (workspaceSlug: string, projectId: string, issueId: string) => Promise<void>;
   archive?: (workspaceSlug: string, projectId: string, issueId: string) => Promise<void>;
   restore?: (workspaceSlug: string, projectId: string, issueId: string) => Promise<void>;
@@ -92,18 +99,25 @@ export const IssueDetailRoot = observer(function IssueDetailRoot(props: TIssueDe
           console.error("Error fetching the parent issue:", error);
         }
       },
-      update: async (workspaceSlug: string, projectId: string, issueId: string, data: Partial<TIssue>) => {
+      update: async (
+        workspaceSlug: string,
+        projectId: string,
+        issueId: string,
+        data: Partial<TIssue>,
+        isQuiet?: boolean
+      ) => {
         try {
           await updateIssue(workspaceSlug, projectId, issueId, data);
-          return true;
-        } catch (error) {
+          return { isSaved: true };
+        } catch (error: any) {
           console.log("Error in updating issue:", error);
-          setToast({
-            title: t("common.error.label"),
-            type: TOAST_TYPE.ERROR,
-            message: t("entity.update.failed", { entity: t("issue.label") }),
-          });
-          return false;
+          if (!isQuiet)
+            setToast({
+              title: t("common.error.label"),
+              type: TOAST_TYPE.ERROR,
+              message: t("entity.update.failed", { entity: t("issue.label") }),
+            });
+          return { isSaved: false, status: error?.status };
         }
       },
       remove: async (workspaceSlug: string, projectId: string, issueId: string) => {

@@ -42,7 +42,7 @@ export const InboxContentRoot = observer(function InboxContentRoot(props: TInbox
   /// router
   const router = useAppRouter();
   // states
-  const [isSubmitting, setStatus] = useSaveStatus(inboxIssueId);
+  const [isSubmitting, setStatus] = useSaveStatus();
   // hooks
   const { data: currentUser } = useUser();
   const { currentTab, fetchInboxIssueById, getIssueInboxByIssueId, getIsIssueAvailable } = useProjectInbox();

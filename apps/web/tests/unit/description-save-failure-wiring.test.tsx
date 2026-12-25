@@ -6,7 +6,7 @@
 import { render } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-type Submit = (value: { description_html: string; description_json: undefined }) => Promise<void>;
+type Submit = (data: { description_html: string }, isRetry: boolean) => Promise<unknown>;
 const captured = vi.hoisted(() => ({ onSubmit: undefined as unknown }));
 const update = vi.hoisted(() => vi.fn());
 const setToast = vi.hoisted(() => vi.fn());
@@ -109,19 +109,21 @@ describe.each(Object.entries(places))("%s", (_name, show) => {
     update.mockReset();
     setToast.mockReset();
   });
-  const save = () => (captured.onSubmit as Submit)({ description_html: "<p>new</p>", description_json: undefined });
+  const save = (isRetry = false) => (captured.onSubmit as Submit)({ description_html: "<p>new</p>" }, isRetry);
 
-  it("rejects the save, and says so, when the request failed", async () => {
-    update.mockRejectedValueOnce(undefined);
+  it("passes on that the request failed and why, and tells the user once", async () => {
+    update.mockRejectedValue({ status: 403 });
     show();
-    await expect(save()).rejects.toThrow("not saved");
+    expect(await save()).toEqual({ isSaved: false, status: 403 });
+    expect(await save(true)).toEqual({ isSaved: false, status: 403 });
+    expect(setToast).toHaveBeenCalledTimes(1);
     expect(setToast).toHaveBeenCalledWith(expect.objectContaining({ type: "error" }));
   });
 
-  it("resolves when the server has the text", async () => {
+  it("says when the server has the text", async () => {
     update.mockResolvedValueOnce(undefined);
     show();
-    await expect(save()).resolves.toBeUndefined();
+    expect(await save()).toEqual({ isSaved: true });
     expect(update.mock.lastCall?.at(-1)).toEqual({ description_html: "<p>new</p>" });
   });
 });

@@ -42,7 +42,7 @@ type Props = {
 };
 
 export const PeekOverviewIssueDetails = observer(function PeekOverviewIssueDetails(props: Props) {
-  const { editorRef, workspaceSlug, issueId, issueOperations, disabled, isArchived, setStatus } = props;
+  const { editorRef, workspaceSlug, projectId, issueId, issueOperations, disabled, isArchived, setStatus } = props;
   // store hooks
   const { data: currentUser } = useUser();
   const {
@@ -98,14 +98,9 @@ export const PeekOverviewIssueDetails = observer(function PeekOverviewIssueDetai
         fileAssetType={EFileAssetType.ISSUE_DESCRIPTION}
         initialValue={issueDescription}
         key={issue.id}
-        onSubmit={async (value, isMigrationUpdate) => {
-          if (!issue.id || !issue.project_id) return;
-          const isUpdated = await issueOperations.update(workspaceSlug, issue.project_id, issue.id, {
-            description_html: value.description_html,
-            ...(isMigrationUpdate ? { skip_activity: "true" } : {}),
-          });
-          if (!isUpdated) throw new Error("The description was not saved");
-        }}
+        onSubmit={(data, isRetry) =>
+          issueOperations.update(workspaceSlug, issue.project_id ?? projectId, issue.id, data, isRetry)
+        }
         setIsSubmitting={(value) => setStatus("description", value)}
         projectId={issue.project_id}
         workspaceSlug={workspaceSlug}

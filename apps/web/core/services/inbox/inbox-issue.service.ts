@@ -10,7 +10,7 @@ import type { TInboxIssue, TIssue, TInboxIssueWithPagination } from "@plane/type
 import { EInboxIssueSource } from "@plane/types";
 // helpers
 // services
-import { APIService, SAVE_TIMEOUT } from "@/services/api.service";
+import { APIService, SAVE_TIMEOUT, saveError } from "@/services/api.service";
 
 export class InboxIssueService extends APIService {
   constructor() {
@@ -75,7 +75,7 @@ export class InboxIssueService extends APIService {
     )
       .then((response) => response?.data)
       .catch((error) => {
-        throw error?.response?.data;
+        throw saveError(error);
       });
   }
 

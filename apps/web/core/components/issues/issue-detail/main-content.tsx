@@ -48,7 +48,7 @@ export const IssueMainContent = observer(function IssueMainContent(props: Props)
   // refs
   const editorRef = useRef<EditorRefApi>(null);
   // hooks
-  const [isSubmitting, setStatus] = useSaveStatus(issueId);
+  const [isSubmitting, setStatus] = useSaveStatus();
   const windowSize = useSize();
   const { data: currentUser } = useUser();
   const { getUserDetails } = useMember();
@@ -104,14 +104,9 @@ export const IssueMainContent = observer(function IssueMainContent(props: Props)
           fileAssetType={EFileAssetType.ISSUE_DESCRIPTION}
           initialValue={issue.description_html}
           key={issue.id}
-          onSubmit={async (value, isMigrationUpdate) => {
-            if (!issue.id || !issue.project_id) return;
-            const isUpdated = await issueOperations.update(workspaceSlug, issue.project_id, issue.id, {
-              description_html: value.description_html,
-              ...(isMigrationUpdate ? { skip_activity: "true" } : {}),
-            });
-            if (!isUpdated) throw new Error("The description was not saved");
-          }}
+          onSubmit={(data, isRetry) =>
+            issueOperations.update(workspaceSlug, issue.project_id ?? projectId, issue.id, data, isRetry)
+          }
           projectId={issue.project_id}
           setIsSubmitting={(value) => setStatus("description", value)}
           workspaceSlug={workspaceSlug}

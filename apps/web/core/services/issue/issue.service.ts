@@ -19,7 +19,7 @@ import type {
   TIssueSubIssues,
 } from "@plane/types";
 // services
-import { APIService, SAVE_TIMEOUT } from "@/services/api.service";
+import { APIService, SAVE_TIMEOUT, saveError } from "@/services/api.service";
 
 export class IssueService extends APIService {
   private serviceType: TIssueServiceType;
@@ -229,7 +229,7 @@ export class IssueService extends APIService {
     })
       .then((response) => response?.data)
       .catch((error) => {
-        throw error?.response?.data;
+        throw saveError(error);
       });
   }
 
