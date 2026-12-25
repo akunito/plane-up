@@ -143,6 +143,7 @@ export class IssueCommentStore implements IIssueCommentStore {
     commentId: string,
     data: Partial<TIssueComment>
   ) => {
+    const commentBeforeUpdate = { ...this.commentMap[commentId] };
     try {
       runInAction(() => {
         Object.keys(data).forEach((key) => {
@@ -165,6 +166,12 @@ export class IssueCommentStore implements IIssueCommentStore {
 
       return response;
     } catch (error) {
+      // Without this the card shows a text that the server never got
+      runInAction(() => {
+        Object.keys(data).forEach((key) => {
+          set(this.commentMap, [commentId, key], commentBeforeUpdate[key as keyof TIssueComment]);
+        });
+      });
       this.rootIssueDetail.activity.fetchActivities(workspaceSlug, projectId, issueId);
       throw error;
     }

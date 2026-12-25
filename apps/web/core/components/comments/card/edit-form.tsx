@@ -46,6 +46,7 @@ export const CommentCardEditForm = observer(function CommentCardEditForm(props: 
     setFocus,
     watch,
     setValue,
+    getValues,
   } = useForm<Partial<TIssueComment>>({
     defaultValues: { comment_html: comment?.comment_html },
   });
@@ -59,12 +60,12 @@ export const CommentCardEditForm = observer(function CommentCardEditForm(props: 
   const onEnter = async (formData: Partial<TIssueComment>) => {
     if (isSubmitting || !comment) return;
 
-    setIsEditing(false);
+    const isUpdated = await activityOperations.updateComment(comment.id, formData);
+    // The editor holds the only copy of what was not saved: a refused edit, or words typed while this one was on its way
+    if (!isUpdated || getValues("comment_html") !== formData.comment_html) return;
 
-    await activityOperations.updateComment(comment.id, formData);
-
-    editorRef.current?.setEditorValue(formData?.comment_html ?? "<p></p>");
     readOnlyEditorRef?.setEditorValue(formData?.comment_html ?? "<p></p>");
+    setIsEditing(false);
   };
 
   useEffect(() => {

@@ -1,0 +1,169 @@
+/**
+ * APLANE-106 — a comment whose request fails keeps its text.
+ *
+ * The composer was cleared in a `finally`, and the edit form closed before its request was sent. The comment operations
+ * report a failure with a toast and do not throw, so neither component could tell a failure from a success.
+ */
+import { forwardRef, useImperativeHandle, useState } from "react";
+import { act, fireEvent, render, renderHook, screen } from "@testing-library/react";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import type { TIssueComment } from "@plane/types";
+
+const store = vi.hoisted(() => ({ createComment: vi.fn(), updateComment: vi.fn() }));
+const patchIssueComment = vi.hoisted(() => vi.fn());
+
+vi.mock("@/components/editor/lite-text", () => ({
+  LiteTextEditor: forwardRef(function Editor(
+    props: {
+      initialValue: string;
+      onChange: (json: object, html: string) => void;
+      onEnterKeyPress: (e: unknown) => void;
+    },
+    ref
+  ) {
+    const [value, setValue] = useState(props.initialValue);
+    useImperativeHandle(ref, () => ({
+      clearEditor: () => setValue("<p></p>"),
+      setEditorValue: setValue,
+      isEditorReadyToDiscard: () => true,
+    }));
+    return (
+      <>
+        <textarea
+          aria-label="editor"
+          value={value}
+          onChange={(e) => {
+            setValue(e.target.value);
+            props.onChange({}, e.target.value);
+          }}
+        />
+        <button type="button" onClick={props.onEnterKeyPress}>
+          send
+        </button>
+      </>
+    );
+  }),
+}));
+vi.mock("@plane/i18n", () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
+vi.mock("@plane/propel/toast", () => ({ setToast: vi.fn(), TOAST_TYPE: { SUCCESS: "success", ERROR: "error" } }));
+vi.mock("@/hooks/store/use-issue-detail", () => ({
+  useIssueDetail: () => ({ ...store, commentReaction: {}, issue: { getIssueById: () => undefined } }),
+}));
+vi.mock("@/hooks/store/use-project", () => ({ useProject: () => ({ getProjectById: () => undefined }) }));
+vi.mock("@/hooks/store/use-member", () => ({ useMember: () => ({}) }));
+vi.mock("@/hooks/store/use-editor-asset", () => ({ useEditorAsset: () => ({}) }));
+vi.mock("@/hooks/store/use-workspace", () => ({ useWorkspace: () => ({ getWorkspaceBySlug: () => ({ id: "w" }) }) }));
+vi.mock("@/hooks/store/user", () => ({ useUser: () => ({ data: undefined }) }));
+vi.mock("@/services/file.service", () => ({ FileService: class {} }));
+vi.mock("@/services/issue", () => ({
+  IssueCommentService: class {
+    patchIssueComment = patchIssueComment;
+  },
+}));
+
+import { CommentCardEditForm } from "@/components/comments/card/edit-form";
+import { CommentCreate } from "@/components/comments/comment-create";
+import { useWorkItemCommentOperations } from "@/components/issues/issue-detail/issue-activity/helper";
+import { IssueCommentStore } from "@/store/issue/issue-details/comment.store";
+
+const operations = () => renderHook(() => useWorkItemCommentOperations("ws", "p", "i")).result.current;
+const editor = () => screen.getByLabelText<HTMLTextAreaElement>("editor");
+const type = (text: string) => fireEvent.change(editor(), { target: { value: text } });
+const send = () => act(async () => void fireEvent.click(screen.getByText("send")));
+
+const held = <T,>() => {
+  let settle!: { resolve: (value: T) => void; reject: (reason?: unknown) => void };
+  const promise = new Promise<T>((resolve, reject) => (settle = { resolve, reject }));
+  return { promise, ...settle };
+};
+
+beforeEach(() => {
+  store.createComment.mockReset();
+  store.updateComment.mockReset();
+  patchIssueComment.mockReset();
+});
+
+describe("a new comment", () => {
+  it("stays in the editor when the request fails, and can be sent again", async () => {
+    store.createComment.mockRejectedValueOnce({ error: "500" }).mockResolvedValueOnce({ id: "c" });
+    render(<CommentCreate workspaceSlug="ws" projectId="p" entityId="i" activityOperations={operations()} />);
+
+    type("<p>long thought</p>");
+    await send();
+    expect(editor().value).toBe("<p>long thought</p>");
+
+    await send();
+    expect(store.createComment).toHaveBeenLastCalledWith(
+      "ws",
+      "p",
+      "i",
+      expect.objectContaining({ comment_html: "<p>long thought</p>" })
+    );
+    expect(editor().value).toBe("<p></p>");
+  });
+});
+
+describe("an edited comment", () => {
+  const comment = { id: "c", comment_html: "<p>before</p>" } as TIssueComment;
+  const setIsEditing = vi.fn();
+  const renderForm = () =>
+    render(
+      <CommentCardEditForm
+        activityOperations={operations()}
+        comment={comment}
+        isEditing
+        projectId="p"
+        readOnlyEditorRef={null}
+        setIsEditing={setIsEditing}
+        workspaceId="w"
+        workspaceSlug="ws"
+      />
+    );
+  beforeEach(() => setIsEditing.mockReset());
+
+  it("stays open with its text while the request runs and when it fails", async () => {
+    const request = held<unknown>();
+    store.updateComment.mockReturnValueOnce(request.promise);
+    renderForm();
+
+    type("<p>after</p>");
+    await send();
+    expect(setIsEditing).not.toHaveBeenCalled();
+
+    await act(async () => request.reject());
+    expect(setIsEditing).not.toHaveBeenCalled();
+    expect(editor().value).toBe("<p>after</p>");
+  });
+
+  it("closes once the server has it", async () => {
+    store.updateComment.mockResolvedValueOnce({});
+    renderForm();
+
+    type("<p>after</p>");
+    await send();
+    expect(setIsEditing).toHaveBeenCalledWith(false);
+  });
+
+  it("stays open when more was typed while the request ran", async () => {
+    const request = held<unknown>();
+    store.updateComment.mockReturnValueOnce(request.promise);
+    renderForm();
+
+    type("<p>after</p>");
+    await send();
+    type("<p>after that</p>");
+    await act(async () => request.resolve({}));
+    expect(setIsEditing).not.toHaveBeenCalled();
+    expect(editor().value).toBe("<p>after that</p>");
+  });
+});
+
+it("the store does not go on showing a text that the server refused", async () => {
+  patchIssueComment.mockRejectedValueOnce(new Error("500"));
+  const fetchActivities = vi.fn();
+  const comments = new IssueCommentStore({ activity: { fetchActivities } } as never, "issues" as never);
+  comments.commentMap = { c: { id: "c", comment_html: "<p>before</p>" } as TIssueComment };
+
+  await expect(comments.updateComment("ws", "p", "i", "c", { comment_html: "<p>after</p>" })).rejects.toThrow("500");
+  expect(comments.getCommentById("c")?.comment_html).toBe("<p>before</p>");
+});

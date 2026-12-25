@@ -98,12 +98,14 @@ export const useWorkItemCommentOperations = (
             type: TOAST_TYPE.SUCCESS,
             message: t("issue.comments.update.success"),
           });
+          return true;
         } catch {
           setToast({
             title: t("common.error.label"),
             type: TOAST_TYPE.ERROR,
             message: t("issue.comments.update.error"),
           });
+          return false;
         }
       },
       removeComment: async (commentId) => {
