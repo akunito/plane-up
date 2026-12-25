@@ -65,6 +65,12 @@ test.describe("route crawl (L5-02)", () => {
       await page.goto(route);
       await page.waitForLoadState("networkidle");
       await expect(page).not.toHaveURL(/\/sign-in|\/login|\/accounts/);
+      if (route.includes("/browse/")) {
+        await expect(page.locator("#title-input").first()).toBeVisible();
+        // A fault that adds a title with every render needs some renders to show
+        await page.waitForTimeout(2000);
+        await expect(page.locator("#title-input")).toHaveCount(1);
+      }
     });
   }
 });

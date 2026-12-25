@@ -121,7 +121,7 @@ export const InboxIssueMainContent = observer(function InboxIssueMainContent(pro
     <>
       <div className="space-y-4 pb-4">
         <IssueTitleInput
-          key={issue.id}
+          key={`title-${issue.id}`}
           workspaceSlug={workspaceSlug}
           projectId={issue.project_id}
           issueId={issue.id}
@@ -143,7 +143,7 @@ export const InboxIssueMainContent = observer(function InboxIssueMainContent(pro
             entityId={issue.id}
             fileAssetType={EFileAssetType.ISSUE_DESCRIPTION}
             initialValue={issue.description_html ?? "<p></p>"}
-            key={issue.id}
+            key={`description-${issue.id}`}
             onSubmit={(data, isRetry) =>
               issueOperations.update(workspaceSlug, issue.project_id ?? projectId, issue.id ?? "", data, isRetry)
             }

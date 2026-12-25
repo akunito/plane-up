@@ -3,19 +3,20 @@
  *
  * The update operation of each shows a toast and does not throw, so its caller has to look at what it returns.
  */
-import { render } from "@testing-library/react";
+import { render, screen } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 type Submit = (data: { description_html: string }, isRetry: boolean) => Promise<unknown>;
 const captured = vi.hoisted(() => ({ onSubmit: undefined as unknown }));
 const update = vi.hoisted(() => vi.fn());
 const setToast = vi.hoisted(() => vi.fn());
+const intake = vi.hoisted(() => ({ loader: undefined as string | undefined }));
 const nothing = vi.hoisted(() => () => null);
 
 vi.mock("@/components/editor/rich-text/description-input", () => ({
   DescriptionInput: (props: { onSubmit: unknown }) => {
     captured.onSubmit = props.onSubmit;
-    return null;
+    return <div data-testid="description" />;
   },
 }));
 vi.mock("@/components/editor/rich-text/description-input/loader", () => ({ DescriptionInputLoader: nothing }));
@@ -24,7 +25,7 @@ vi.mock("@/components/common/empty-state", () => ({ EmptyState: nothing }));
 vi.mock("@/components/issues/attachment", () => ({ IssueAttachmentRoot: nothing }));
 vi.mock("@/components/issues/issue-type-switcher", () => ({ IssueTypeSwitcher: nothing }));
 vi.mock("@/components/issues/issue-detail-widgets", () => ({ IssueDetailWidgets: nothing }));
-vi.mock("@/components/issues/title-input", () => ({ IssueTitleInput: nothing }));
+vi.mock("@/components/issues/title-input", () => ({ IssueTitleInput: () => <div data-testid="title" /> }));
 vi.mock("@/components/issues/issue-detail/issue-activity", () => ({ IssueActivity: nothing }));
 vi.mock("@/components/issues/issue-detail/parent", () => ({ IssueParentDetail: nothing }));
 vi.mock("@/components/issues/issue-detail/reactions", () => ({ IssueReaction: nothing }));
@@ -66,7 +67,7 @@ vi.mock("@/hooks/store/user", () => ({
   useUserPermissions: () => ({ allowPermissions: () => false }),
 }));
 vi.mock("@/hooks/store/use-member", () => ({ useMember: () => ({ getUserDetails: () => undefined }) }));
-vi.mock("@/hooks/store/use-project-inbox", () => ({ useProjectInbox: () => ({ loader: undefined }) }));
+vi.mock("@/hooks/store/use-project-inbox", () => ({ useProjectInbox: () => ({ loader: intake.loader }) }));
 vi.mock("@/hooks/store/use-app-theme", () => ({ useAppTheme: () => ({}) }));
 vi.mock("@/hooks/use-app-router", () => ({ useAppRouter: () => ({}) }));
 vi.mock("@/hooks/use-issue-layout-store", () => ({ useIssueStoreType: () => "PROJECT" }));
@@ -76,7 +77,9 @@ vi.mock("@/services/issue", () => ({ WorkItemVersionService: class {} }));
 vi.mock("@/services/inbox", () => ({ IntakeWorkItemVersionService: class {} }));
 
 import { InboxIssueMainContent } from "@/components/inbox/content/issue-root";
+import { IssueMainContent } from "@/components/issues/issue-detail/main-content";
 import { IssueDetailRoot } from "@/components/issues/issue-detail/root";
+import { PeekOverviewIssueDetails } from "@/components/issues/peek-overview/issue-detail";
 import { IssuePeekOverview } from "@/components/issues/peek-overview/root";
 
 const places = {
@@ -126,4 +129,49 @@ describe.each(Object.entries(places))("%s", (_name, show) => {
     expect(await save()).toEqual({ isSaved: true });
     expect(update.mock.lastCall?.at(-1)).toEqual({ description_html: "<p>new</p>" });
   });
+});
+
+/** New props on each call, so that every rerender goes through */
+const parents = {
+  "the work item page": () => (
+    <IssueMainContent
+      workspaceSlug="ws"
+      projectId="p"
+      issueId="i"
+      issueOperations={{} as never}
+      isEditable
+      isArchived={false}
+    />
+  ),
+  "the peek overview": () => (
+    <PeekOverviewIssueDetails
+      workspaceSlug="ws"
+      projectId="p"
+      issueId="i"
+      issueOperations={{} as never}
+      disabled={false}
+      isArchived={false}
+      editorRef={{ current: null }}
+      setStatus={vi.fn()}
+    />
+  ),
+  intake: () => (
+    <InboxIssueMainContent
+      workspaceSlug="ws"
+      projectId="p"
+      inboxIssue={{ issue: { id: "i", project_id: "p", name: "Asked", description_html: "<p>old</p>" } } as never}
+      isEditable
+      setStatus={vi.fn()}
+    />
+  ),
+};
+
+it.each(Object.entries(parents))("%s keeps one title and one description when it renders again", (_name, parent) => {
+  const { rerender } = render(parent());
+  // Intake shows a placeholder for the description while it loads
+  for (const loader of [undefined, "issue-loading", undefined, undefined]) {
+    intake.loader = loader;
+    rerender(parent());
+  }
+  expect([screen.getAllByTestId("title").length, screen.getAllByTestId("description").length]).toEqual([1, 1]);
 });

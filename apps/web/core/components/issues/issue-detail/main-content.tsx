@@ -84,7 +84,7 @@ export const IssueMainContent = observer(function IssueMainContent(props: Props)
         </div>
 
         <IssueTitleInput
-          key={issue.id}
+          key={`title-${issue.id}`}
           workspaceSlug={workspaceSlug}
           projectId={issue.project_id}
           issueId={issue.id}
@@ -103,7 +103,7 @@ export const IssueMainContent = observer(function IssueMainContent(props: Props)
           entityId={issue.id}
           fileAssetType={EFileAssetType.ISSUE_DESCRIPTION}
           initialValue={issue.description_html}
-          key={issue.id}
+          key={`description-${issue.id}`}
           onSubmit={(data, isRetry) =>
             issueOperations.update(workspaceSlug, issue.project_id ?? projectId, issue.id, data, isRetry)
           }

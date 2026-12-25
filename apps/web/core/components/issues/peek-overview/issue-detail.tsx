@@ -78,7 +78,7 @@ export const PeekOverviewIssueDetails = observer(function PeekOverviewIssueDetai
         <IssueTypeSwitcher issueId={issueId} disabled={isArchived || disabled} />
       </div>
       <IssueTitleInput
-        key={issue.id}
+        key={`title-${issue.id}`}
         workspaceSlug={workspaceSlug}
         projectId={issue.project_id}
         issueId={issue.id}
@@ -97,7 +97,7 @@ export const PeekOverviewIssueDetails = observer(function PeekOverviewIssueDetai
         entityId={issue.id}
         fileAssetType={EFileAssetType.ISSUE_DESCRIPTION}
         initialValue={issueDescription}
-        key={issue.id}
+        key={`description-${issue.id}`}
         onSubmit={(data, isRetry) =>
           issueOperations.update(workspaceSlug, issue.project_id ?? projectId, issue.id, data, isRetry)
         }
