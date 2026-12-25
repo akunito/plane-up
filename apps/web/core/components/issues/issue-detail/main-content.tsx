@@ -5,11 +5,10 @@
  * See the LICENSE file for details.
  */
 
-import { useEffect, useRef, useState } from "react";
+import { useRef } from "react";
 import { observer } from "mobx-react";
 // plane imports
 import type { EditorRefApi } from "@plane/editor";
-import type { TNameDescriptionLoader } from "@plane/types";
 import { EFileAssetType, EIssueServiceType } from "@plane/types";
 // components
 import { DescriptionVersionsRoot } from "@/components/core/description-versions";
@@ -19,7 +18,7 @@ import { IssueTypeSwitcher } from "@/components/issues/issue-type-switcher";
 import { useIssueDetail } from "@/hooks/store/use-issue-detail";
 import { useMember } from "@/hooks/store/use-member";
 import { useUser } from "@/hooks/store/user";
-import useReloadConfirmations from "@/hooks/use-reload-confirmation";
+import { useSaveStatus } from "@/hooks/use-save-status";
 import useSize from "@/hooks/use-window-size";
 // services
 import { WorkItemVersionService } from "@/services/issue";
@@ -48,9 +47,8 @@ export const IssueMainContent = observer(function IssueMainContent(props: Props)
   const { workspaceSlug, projectId, issueId, issueOperations, isEditable, isArchived } = props;
   // refs
   const editorRef = useRef<EditorRefApi>(null);
-  // states
-  const [isSubmitting, setIsSubmitting] = useState<TNameDescriptionLoader>("saved");
   // hooks
+  const [isSubmitting, setStatus] = useSaveStatus(issueId);
   const windowSize = useSize();
   const { data: currentUser } = useUser();
   const { getUserDetails } = useMember();
@@ -58,18 +56,8 @@ export const IssueMainContent = observer(function IssueMainContent(props: Props)
     issue: { getIssueById },
     peekIssue,
   } = useIssueDetail();
-  const { setShowAlert } = useReloadConfirmations(isSubmitting === "submitting" || isSubmitting === "failed");
   // derived values
   const issue = issueId ? getIssueById(issueId) : undefined;
-
-  useEffect(() => {
-    let timer: ReturnType<typeof setTimeout>;
-    if (isSubmitting === "submitted") {
-      setShowAlert(false);
-      timer = setTimeout(() => setIsSubmitting("saved"), 2000);
-    } else if (isSubmitting === "submitting") setShowAlert(true);
-    return () => clearTimeout(timer);
-  }, [isSubmitting, setShowAlert, setIsSubmitting]);
 
   if (!issue || !issue.project_id) return <></>;
 
@@ -96,11 +84,11 @@ export const IssueMainContent = observer(function IssueMainContent(props: Props)
         </div>
 
         <IssueTitleInput
+          key={issue.id}
           workspaceSlug={workspaceSlug}
           projectId={issue.project_id}
           issueId={issue.id}
-          isSubmitting={isSubmitting}
-          setIsSubmitting={(value) => setIsSubmitting(value)}
+          setIsSubmitting={(value) => setStatus("title", value)}
           issueOperations={issueOperations}
           disabled={isArchived || !isEditable}
           value={issue.name}
@@ -125,7 +113,7 @@ export const IssueMainContent = observer(function IssueMainContent(props: Props)
             if (!isUpdated) throw new Error("The description was not saved");
           }}
           projectId={issue.project_id}
-          setIsSubmitting={(value) => setIsSubmitting(value)}
+          setIsSubmitting={(value) => setStatus("description", value)}
           workspaceSlug={workspaceSlug}
         />
 

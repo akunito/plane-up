@@ -4,17 +4,17 @@
  * See the LICENSE file for details.
  */
 
-import { useEffect, useState } from "react";
+import { useEffect } from "react";
 import { observer } from "mobx-react";
 import useSWR from "swr";
 import { EUserPermissions, EUserPermissionsLevel } from "@plane/constants";
-import type { TNameDescriptionLoader } from "@plane/types";
 // components
 import { ContentWrapper } from "@plane/ui";
 // hooks
 import { useProjectInbox } from "@/hooks/store/use-project-inbox";
 import { useUser, useUserPermissions } from "@/hooks/store/user";
 import { useAppRouter } from "@/hooks/use-app-router";
+import { useSaveStatus } from "@/hooks/use-save-status";
 // local imports
 import { InboxIssueActionsHeader } from "./inbox-issue-header";
 import { InboxIssueMainContent } from "./issue-root";
@@ -42,7 +42,7 @@ export const InboxContentRoot = observer(function InboxContentRoot(props: TInbox
   /// router
   const router = useAppRouter();
   // states
-  const [isSubmitting, setIsSubmitting] = useState<TNameDescriptionLoader>("saved");
+  const [isSubmitting, setStatus] = useSaveStatus(inboxIssueId);
   // hooks
   const { data: currentUser } = useUser();
   const { currentTab, fetchInboxIssueById, getIssueInboxByIssueId, getIsIssueAvailable } = useProjectInbox();
@@ -105,8 +105,7 @@ export const InboxContentRoot = observer(function InboxContentRoot(props: TInbox
             projectId={projectId}
             inboxIssue={inboxIssue}
             isEditable={isEditable && !isIssueDisabled && !readOnly}
-            isSubmitting={isSubmitting}
-            setIsSubmitting={setIsSubmitting}
+            setStatus={setStatus}
           />
         </ContentWrapper>
       </div>

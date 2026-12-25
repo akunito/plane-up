@@ -4,7 +4,7 @@
  * See the LICENSE file for details.
  */
 
-import { useState, useEffect, useCallback, useRef } from "react";
+import { useState } from "react";
 import { observer } from "mobx-react";
 import { useTranslation } from "@plane/i18n";
 import type { TNameDescriptionLoader } from "@plane/types";
@@ -12,15 +12,15 @@ import type { TNameDescriptionLoader } from "@plane/types";
 import { TextArea } from "@plane/ui";
 // types
 import { cn } from "@plane/utils";
-import useDebounce from "@/hooks/use-debounce";
-import type { TIssueOperations } from "./issue-detail";
 // hooks
+import { useAutosave } from "@/hooks/use-autosave";
+// local imports
+import type { TIssueOperations } from "./issue-detail";
 
 export type IssueTitleInputProps = {
   disabled?: boolean;
   value: string | undefined | null;
   workspaceSlug: string;
-  isSubmitting: TNameDescriptionLoader;
   setIsSubmitting: (value: TNameDescriptionLoader) => void;
   issueOperations: TIssueOperations;
   projectId: string;
@@ -34,7 +34,6 @@ export const IssueTitleInput = observer(function IssueTitleInput(props: IssueTit
     disabled,
     value,
     workspaceSlug,
-    isSubmitting,
     setIsSubmitting,
     issueId,
     issueOperations,
@@ -44,100 +43,26 @@ export const IssueTitleInput = observer(function IssueTitleInput(props: IssueTit
   } = props;
   const { t } = useTranslation();
   // states
-  const [title, setTitle] = useState(value || "");
   const [isLengthVisible, setIsLengthVisible] = useState(false);
-  // ref to track if there are unsaved changes
-  const hasUnsavedChanges = useRef(false);
-  // ref to store current title value for cleanup function
-  const currentTitleRef = useRef(title);
-  // hooks
-  const debouncedValue = useDebounce(title, 1500);
-
-  useEffect(() => {
-    if (value) {
-      setTitle(value);
-      currentTitleRef.current = value;
-      // Reset unsaved changes flag when value is set from props
-      hasUnsavedChanges.current = false;
-    }
-  }, [value]);
-
-  useEffect(() => {
-    const textarea = document.querySelector("#title-input");
-    if (debouncedValue && debouncedValue !== value) {
-      if (debouncedValue.trim().length > 0) {
-        issueOperations.update(workspaceSlug, projectId, issueId, { name: debouncedValue }).then((isUpdated) => {
-          setIsSubmitting(isUpdated ? "saved" : "failed");
-          hasUnsavedChanges.current = false;
-          if (textarea && !textarea.matches(":focus")) {
-            const trimmedTitle = debouncedValue.trim();
-            if (trimmedTitle !== title) setTitle(trimmedTitle);
-          }
-        });
-      } else {
-        setTitle(value || "");
-        setIsSubmitting("saved");
-        hasUnsavedChanges.current = false;
-      }
-    }
-    // DO NOT Add more dependencies here. It will cause multiple requests to be sent.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [debouncedValue]);
-
-  useEffect(() => {
-    const handleBlur = () => {
-      const trimmedTitle = title.trim();
-      if (trimmedTitle !== title && isSubmitting !== "submitting") {
-        if (trimmedTitle.length > 0) {
-          setTitle(trimmedTitle);
-          setIsSubmitting("submitting");
-          hasUnsavedChanges.current = true;
-        } else {
-          setTitle(value || "");
-          setIsSubmitting("saved");
-          hasUnsavedChanges.current = false;
-        }
-      }
-    };
-
-    const textarea = document.querySelector("#title-input"); // You might need to change this selector according to your TextArea component
-    if (textarea) {
-      textarea.addEventListener("blur", handleBlur);
-    }
-
-    return () => {
-      if (textarea) {
-        textarea.removeEventListener("blur", handleBlur);
-      }
-    };
-  }, [title, isSubmitting, setIsSubmitting]);
-
-  // Save on unmount if there are unsaved changes
-  useEffect(
-    () => () => {
-      if (hasUnsavedChanges.current && currentTitleRef.current.trim().length > 0) {
-        issueOperations
-          .update(workspaceSlug, projectId, issueId, { name: currentTitleRef.current.trim() })
-          .then((isUpdated) => {
-            setIsSubmitting(isUpdated ? "saved" : "failed");
-            hasUnsavedChanges.current = false;
-          });
-      }
+  const queue = useAutosave({
+    id: `title:${issueId}`,
+    value: value ?? "",
+    send: async (edit) => {
+      if (!(await issueOperations.update(workspaceSlug, projectId, issueId, { name: edit.text })))
+        throw new Error("The title was not saved");
     },
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    []
-  );
+    report: setIsSubmitting,
+    onOutsideValue: (newTitle) => setTitle(newTitle),
+  });
+  const [title, setTitle] = useState(queue.unsaved?.text ?? queue.saved);
 
-  const handleTitleChange = useCallback(
-    (e: React.ChangeEvent<HTMLTextAreaElement>) => {
-      setIsSubmitting("submitting");
-      const titleFromEvent = e.target.value;
-      setTitle(titleFromEvent);
-      currentTitleRef.current = titleFromEvent;
-      hasUnsavedChanges.current = true;
-    },
-    [setIsSubmitting]
-  );
+  const handleTitleChange = (e: React.ChangeEvent<HTMLTextAreaElement>) => {
+    const newTitle = e.target.value;
+    setTitle(newTitle);
+    // The server trims a title and refuses an empty one
+    if (newTitle.trim()) queue.change({ text: newTitle.trim() });
+    else queue.drop();
+  };
 
   if (disabled) return <div className="text-20 font-medium whitespace-pre-line">{title}</div>;
 
@@ -159,7 +84,10 @@ export const IssueTitleInput = observer(function IssueTitleInput(props: IssueTit
           maxLength={255}
           placeholder={t("issue.title.label")}
           onFocus={() => setIsLengthVisible(true)}
-          onBlur={() => setIsLengthVisible(false)}
+          onBlur={() => {
+            setIsLengthVisible(false);
+            setTitle(title.trim() || queue.saved);
+          }}
         />
         <div
           className={cn(

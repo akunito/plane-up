@@ -7,6 +7,8 @@ import path from "node:path";
 import tsconfigPaths from "vite-tsconfig-paths";
 import { defineConfig } from "vitest/config";
 
+const REAL_EDITOR = "tests/unit/**/*.real-editor.test.tsx";
+
 export default defineConfig({
   plugins: [tsconfigPaths({ projects: [path.resolve(__dirname, "tsconfig.json")] })],
   resolve: {
@@ -19,8 +21,21 @@ export default defineConfig({
   },
   test: {
     environment: "jsdom",
-    include: ["tests/unit/**/*.test.{ts,tsx}"],
     setupFiles: ["tests/unit/setup.ts"],
     restoreMocks: true,
+    projects: [
+      { extends: true, test: { name: "unit", include: ["tests/unit/**/*.test.{ts,tsx}"], exclude: [REAL_EDITOR] } },
+      {
+        // Node would load the CommonJS builds of some packages, and with them a second copy of ProseMirror. Not for all
+        // tests: it makes importing the app three times slower.
+        extends: true,
+        resolve: { mainFields: ["module", "main"] },
+        test: {
+          name: "real-editor",
+          include: [REAL_EDITOR],
+          server: { deps: { inline: [/tiptap/, /prosemirror/, /tippy/] } },
+        },
+      },
+    ],
   },
 });

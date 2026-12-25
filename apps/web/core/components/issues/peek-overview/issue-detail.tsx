@@ -5,12 +5,10 @@
  * See the LICENSE file for details.
  */
 
-import { useEffect } from "react";
 import { observer } from "mobx-react";
 // plane imports
 import type { EditorRefApi } from "@plane/editor";
 import { EFileAssetType } from "@plane/types";
-import type { TNameDescriptionLoader } from "@plane/types";
 // components
 import { DescriptionVersionsRoot } from "@/components/core/description-versions";
 import { DescriptionInput } from "@/components/editor/rich-text/description-input";
@@ -18,7 +16,7 @@ import { DescriptionInput } from "@/components/editor/rich-text/description-inpu
 import { useIssueDetail } from "@/hooks/store/use-issue-detail";
 import { useMember } from "@/hooks/store/use-member";
 import { useUser } from "@/hooks/store/user";
-import useReloadConfirmations from "@/hooks/use-reload-confirmation";
+import type { TSetSaveStatus } from "@/hooks/use-save-status";
 // plane web components
 import { IssueTypeSwitcher } from "@/components/issues/issue-type-switcher";
 // plane web hooks
@@ -40,13 +38,11 @@ type Props = {
   issueOperations: TIssueOperations;
   disabled: boolean;
   isArchived: boolean;
-  isSubmitting: TNameDescriptionLoader;
-  setIsSubmitting: (value: TNameDescriptionLoader) => void;
+  setStatus: TSetSaveStatus;
 };
 
 export const PeekOverviewIssueDetails = observer(function PeekOverviewIssueDetails(props: Props) {
-  const { editorRef, workspaceSlug, issueId, issueOperations, disabled, isArchived, isSubmitting, setIsSubmitting } =
-    props;
+  const { editorRef, workspaceSlug, issueId, issueOperations, disabled, isArchived, setStatus } = props;
   // store hooks
   const { data: currentUser } = useUser();
   const {
@@ -54,19 +50,6 @@ export const PeekOverviewIssueDetails = observer(function PeekOverviewIssueDetai
   } = useIssueDetail();
 
   const { getUserDetails } = useMember();
-  // reload confirmation
-  const { setShowAlert } = useReloadConfirmations(isSubmitting === "submitting" || isSubmitting === "failed");
-
-  useEffect(() => {
-    let timer: ReturnType<typeof setTimeout>;
-    if (isSubmitting === "submitted") {
-      setShowAlert(false);
-      timer = setTimeout(() => setIsSubmitting("saved"), 2000);
-    } else if (isSubmitting === "submitting") {
-      setShowAlert(true);
-    }
-    return () => clearTimeout(timer);
-  }, [isSubmitting, setShowAlert, setIsSubmitting]);
 
   // derived values
   const issue = issueId ? getIssueById(issueId) : undefined;
@@ -95,11 +78,11 @@ export const PeekOverviewIssueDetails = observer(function PeekOverviewIssueDetai
         <IssueTypeSwitcher issueId={issueId} disabled={isArchived || disabled} />
       </div>
       <IssueTitleInput
+        key={issue.id}
         workspaceSlug={workspaceSlug}
         projectId={issue.project_id}
         issueId={issue.id}
-        isSubmitting={isSubmitting}
-        setIsSubmitting={(value) => setIsSubmitting(value)}
+        setIsSubmitting={(value) => setStatus("title", value)}
         issueOperations={issueOperations}
         disabled={disabled || isArchived}
         value={issue.name}
@@ -123,7 +106,7 @@ export const PeekOverviewIssueDetails = observer(function PeekOverviewIssueDetai
           });
           if (!isUpdated) throw new Error("The description was not saved");
         }}
-        setIsSubmitting={(value) => setIsSubmitting(value)}
+        setIsSubmitting={(value) => setStatus("description", value)}
         projectId={issue.project_id}
         workspaceSlug={workspaceSlug}
       />

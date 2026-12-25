@@ -4,25 +4,33 @@
  * A save that ended marked everything as saved, also what was typed while it ran, so closing then saved nothing. And the
  * operation above the editor swallowed the error of a failed save.
  */
+import { forwardRef, useImperativeHandle } from "react";
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+const setEditorValue = vi.hoisted(() => vi.fn());
 vi.mock("@/components/editor/rich-text", () => ({
-  RichTextEditor: (props: {
-    initialValue: string;
-    onChange: (json: object, html: string, options?: { isMigrationUpdate?: boolean }) => void;
-  }) => (
-    <>
-      <textarea
-        aria-label="editor"
-        defaultValue={props.initialValue}
-        onChange={(e) => props.onChange({}, e.target.value)}
-      />
-      <button type="button" onClick={() => props.onChange({}, "<p>with ids</p>", { isMigrationUpdate: true })}>
-        migrate
-      </button>
-    </>
-  ),
+  RichTextEditor: forwardRef(function Editor(
+    props: {
+      initialValue: string;
+      onChange: (json: object, html: string, options?: { isMigrationUpdate?: boolean }) => void;
+    },
+    ref
+  ) {
+    useImperativeHandle(ref, () => ({ setEditorValue }));
+    return (
+      <>
+        <textarea
+          aria-label="editor"
+          defaultValue={props.initialValue}
+          onChange={(e) => props.onChange({}, e.target.value)}
+        />
+        <button type="button" onClick={() => props.onChange({}, "<p>with ids</p>", { isMigrationUpdate: true })}>
+          migrate
+        </button>
+      </>
+    );
+  }),
 }));
 vi.mock("@plane/i18n", () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
 vi.mock("@/hooks/store/use-editor-asset", () => ({ useEditorAsset: () => ({}) }));
@@ -37,26 +45,33 @@ vi.mock("@/services/inbox", () => ({
 vi.mock("@/services/issue", () => ({ IssueService: class {} }));
 
 import { DescriptionInput } from "@/components/editor/rich-text/description-input/root";
+import { IssueTitleInput } from "@/components/issues/title-input";
 import { NameDescriptionUpdateStatus } from "@/components/issues/issue-update-status";
 import { InboxIssueStore } from "@/store/inbox/inbox-issue.store";
 
 type Request = { html: string; isMigration: boolean | undefined; ok: () => Promise<void>; fail: () => Promise<void> };
 let requests: Request[];
+/** A new item for each test: unsaved text outlives the component */
+let itemId = "";
+let testNumber = 0;
 const setIsSubmitting = vi.fn();
 /** The last state shown */
 const shown = () => setIsSubmitting.mock.lastCall?.[0];
 
 function Description({ value, setValue }: { value: string; setValue: (value: string) => void }) {
+  const id = itemId;
   return (
     <DescriptionInput
-      key="i"
-      entityId="i"
+      key={itemId}
+      entityId={itemId}
       fileAssetType={"ISSUE_DESCRIPTION" as never}
       initialValue={value}
       onSubmit={(data, isMigration) => {
         // As the store does it: the new text at once, the old one again if the request fails
         setValue(data.description_html);
         return new Promise<void>((resolve, reject) => {
+          // Left unsaved by an earlier test
+          if (id !== itemId) return;
           requests.push({
             html: data.description_html,
             isMigration,
@@ -75,7 +90,7 @@ function Description({ value, setValue }: { value: string; setValue: (value: str
   );
 }
 
-const open = () => {
+const open = (value = "<p>old</p>") => {
   let view!: ReturnType<typeof render>;
   let isOpen = true;
   const show = (value: string) => {
@@ -83,7 +98,7 @@ const open = () => {
     if (view) view.rerender(element);
     else view = render(element);
   };
-  show("<p>old</p>");
+  show(value);
   return {
     show,
     close: () => {
@@ -98,7 +113,9 @@ const sent = () => requests.map((request) => request.html);
 
 beforeEach(() => {
   requests = [];
+  itemId = `i${++testNumber}`;
   setIsSubmitting.mockReset();
+  setEditorValue.mockReset();
   vi.useFakeTimers();
   vi.spyOn(console, "error").mockImplementation(() => {});
 });
@@ -143,6 +160,7 @@ describe("description autosave", () => {
     expect(sent()).toEqual(["one"]);
 
     requests = [];
+    itemId += "b";
     const refused = open();
     type("one");
     await wait();
@@ -210,6 +228,80 @@ describe("description autosave", () => {
     expect(requests[1].isMigration).toBe(false);
   });
 
+  it("opened again before a held save ends, goes on from the unsaved words", async () => {
+    const item = open();
+    type("one");
+    await wait();
+    type("one two");
+    item.close();
+
+    // The store holds the text of the running save
+    open("one");
+    expect(screen.getByLabelText<HTMLTextAreaElement>("editor").value).toBe("one two");
+    expect(shown()).toBe("submitting");
+    type("one two three");
+    await requests[0].ok();
+    expect(sent()).toEqual(["one", "one two three"]);
+    await requests[1].ok();
+    expect(shown()).toBe("submitted");
+  });
+
+  it("a text refused also on closing is there again on opening, as not saved", async () => {
+    const item = open();
+    type("one");
+    await wait();
+    await requests[0].fail();
+    item.close();
+    await requests[1].fail();
+
+    open();
+    expect(screen.getByLabelText<HTMLTextAreaElement>("editor").value).toBe("one");
+    expect(shown()).toBe("failed");
+  });
+
+  it("block ids alone do not hold back a newer text from outside", async () => {
+    const item = open();
+    fireEvent.click(screen.getByText("migrate"));
+    item.show("<p>from the server</p>");
+    expect(shown()).toBe("saved");
+    // The editor shows it too: the next key sends what the editor holds
+    expect(setEditorValue).toHaveBeenCalledWith("<p>from the server</p>");
+
+    await wait();
+    item.close();
+    expect(sent()).toEqual([]);
+  });
+
+  it.each(["online", "visibilitychange"])("sends a refused text again on %s", async (event) => {
+    open();
+    type("one");
+    await wait();
+    await requests[0].fail();
+    await act(async () => void (event === "online" ? window : document).dispatchEvent(new Event(event)));
+    expect(sent()).toEqual(["one", "one"]);
+    await requests[1].ok();
+    expect(shown()).toBe("submitted");
+
+    window.dispatchEvent(new Event("online"));
+    expect(sent()).toHaveLength(2);
+  });
+
+  it("does not send a refused text again over a newer one of somebody else, but keeps it", async () => {
+    const item = open();
+    type("one");
+    await wait();
+    await requests[0].fail();
+    item.show("<p>from somebody else</p>");
+    window.dispatchEvent(new Event("online"));
+    item.close();
+    await wait();
+    expect(sent()).toEqual(["one"]);
+
+    open("<p>from somebody else</p>");
+    expect(screen.getByLabelText<HTMLTextAreaElement>("editor").value).toBe("one");
+    expect(shown()).toBe("failed");
+  });
+
   it("closed with nothing unsaved, sends nothing", async () => {
     const item = open();
     type("one");
@@ -218,6 +310,69 @@ describe("description autosave", () => {
     item.close();
     await wait();
     expect(sent()).toEqual(["one"]);
+  });
+});
+
+describe("title autosave", () => {
+  const show = (value: string) => (
+    <IssueTitleInput
+      key={itemId}
+      issueId={itemId}
+      issueOperations={
+        {
+          update: (_ws: string, _p: string, _i: string, data: { name: string }) =>
+            new Promise<boolean>((resolve) => {
+              const settle = (isUpdated: boolean) => () => act(async () => resolve(isUpdated));
+              requests.push({ html: data.name, isMigration: false, ok: settle(true), fail: settle(false) });
+            }),
+        } as never
+      }
+      projectId="p"
+      setIsSubmitting={setIsSubmitting}
+      value={value}
+      workspaceSlug="ws"
+    />
+  );
+  const input = () => screen.getByRole<HTMLTextAreaElement>("textbox");
+  const typeTitle = (text: string) => fireEvent.change(input(), { target: { value: text } });
+
+  it("a refused title stays in the field and goes out again", async () => {
+    const { rerender, unmount } = render(show("Old"));
+    typeTitle("New");
+    await wait();
+    // As the store does it
+    rerender(show("New"));
+    await requests[0].fail();
+    rerender(show("Old"));
+    expect(input().value).toBe("New");
+    expect(shown()).toBe("failed");
+
+    unmount();
+    expect(sent()).toEqual(["New", "New"]);
+  });
+
+  it("what was typed during a save is not taken for saved", async () => {
+    const { rerender, unmount } = render(show("Old"));
+    typeTitle("New");
+    await wait();
+    typeTitle("New title ");
+    rerender(show("New"));
+    await requests[0].ok();
+    expect(input().value).toBe("New title ");
+
+    unmount();
+    expect(sent()).toEqual(["New", "New title"]);
+  });
+
+  it("an empty title is not sent and gives way to the saved one", async () => {
+    render(show("Old"));
+    typeTitle("Ol");
+    typeTitle("");
+    await wait();
+    fireEvent.blur(input());
+    expect(sent()).toEqual([]);
+    expect(input().value).toBe("Old");
+    expect(shown()).toBe("saved");
   });
 });
 

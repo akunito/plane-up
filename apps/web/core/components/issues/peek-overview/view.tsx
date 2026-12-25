@@ -9,13 +9,13 @@ import { observer } from "mobx-react";
 import { createPortal } from "react-dom";
 // plane imports
 import type { EditorRefApi } from "@plane/editor";
-import type { TNameDescriptionLoader } from "@plane/types";
 import { EIssueServiceType } from "@plane/types";
 import { cn } from "@plane/utils";
 // hooks
 import { useIssueDetail } from "@/hooks/store/use-issue-detail";
 import useKeypress from "@/hooks/use-keypress";
 import usePeekOverviewOutsideClickDetector from "@/hooks/use-peek-overview-outside-click";
+import { useSaveStatus } from "@/hooks/use-save-status";
 // local imports
 import type { TIssueOperations } from "../issue-detail";
 import { IssueActivity } from "../issue-detail/issue-activity";
@@ -55,7 +55,7 @@ export const IssueView = observer(function IssueView(props: IIssueView) {
   } = props;
   // states
   const [peekMode, setPeekMode] = useState<TPeekModes>("side-peek");
-  const [isSubmitting, setIsSubmitting] = useState<TNameDescriptionLoader>("saved");
+  const [isSubmitting, setStatus] = useSaveStatus(issueId);
   const [isDeleteIssueModalOpen, setIsDeleteIssueModalOpen] = useState(false);
   const [isArchiveIssueModalOpen, setIsArchiveIssueModalOpen] = useState(false);
   const [isDuplicateIssueModalOpen, setIsDuplicateIssueModalOpen] = useState(false);
@@ -183,8 +183,7 @@ export const IssueView = observer(function IssueView(props: IIssueView) {
                       issueOperations={issueOperations}
                       disabled={disabled}
                       isArchived={is_archived}
-                      isSubmitting={isSubmitting}
-                      setIsSubmitting={(value) => setIsSubmitting(value)}
+                      setStatus={setStatus}
                     />
 
                     <div className="py-2">
@@ -224,8 +223,7 @@ export const IssueView = observer(function IssueView(props: IIssueView) {
                           issueOperations={issueOperations}
                           disabled={disabled}
                           isArchived={is_archived}
-                          isSubmitting={isSubmitting}
-                          setIsSubmitting={(value) => setIsSubmitting(value)}
+                          setStatus={setStatus}
                         />
 
                         <div className="py-2">

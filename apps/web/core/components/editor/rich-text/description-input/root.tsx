@@ -4,8 +4,7 @@
  * See the LICENSE file for details.
  */
 
-import { useCallback, useEffect, useState, useRef } from "react";
-import { debounce } from "lodash-es";
+import { useRef } from "react";
 import { observer } from "mobx-react";
 // plane imports
 import type { EditorRefApi, TExtensions } from "@plane/editor";
@@ -15,20 +14,13 @@ import { getDescriptionPlaceholderI18n } from "@plane/utils";
 // components
 import { RichTextEditor } from "@/components/editor/rich-text";
 // hooks
+import { useAutosave } from "@/hooks/use-autosave";
 import { useEditorAsset } from "@/hooks/store/use-editor-asset";
 import { useWorkspace } from "@/hooks/store/use-workspace";
 // plane web services
 import { WorkspaceService } from "@/services/workspace.service";
-// local imports
-import { DescriptionInputLoader } from "./loader";
 // services init
 const workspaceService = new WorkspaceService();
-
-type TDescriptionEdit = {
-  description_html: string;
-  description_json: object | undefined;
-  isMigrationUpdate: boolean;
-};
 
 type Props = {
   /**
@@ -120,20 +112,20 @@ export const DescriptionInput = observer(function DescriptionInput(props: Props)
     swrDescription,
     workspaceSlug,
   } = props;
-  // states
-  const [localDescription, setLocalDescription] = useState(initialValue?.trim() ?? "");
-  // The newest edit that the server has not confirmed, null when there is none. Each edit is a new object, so a save
-  // that ends knows whether it carried the newest one.
-  const unsavedEdit = useRef<TDescriptionEdit | null>(null);
-  const isSaving = useRef(false);
-  const isSaveRequested = useRef(false);
-  // ref to track last saved content (to skip onChange when content hasn't actually changed)
-  const lastSavedContent = useRef(initialValue?.trim() === "" ? "<p></p>" : (initialValue ?? "<p></p>"));
-  const lastEntityId = useRef(entityId);
-  // The debounced save and the one on unmount outlive the render that made them
-  const handlers = useRef({ onSubmit, setIsSubmitting });
-  useEffect(() => {
-    handlers.current = { onSubmit, setIsSubmitting };
+  // refs
+  const localEditorRef = useRef<EditorRefApi>(null);
+  const hasTyped = useRef(false);
+  const queue = useAutosave({
+    id: `description:${entityId}`,
+    // The empty document, so that a value from outside compares equal to what the editor makes of it
+    value: initialValue?.trim() ? initialValue : "<p></p>",
+    send: (edit) =>
+      onSubmit({ description_html: edit.text, description_json: edit.json }, edit.isMigrationUpdate ?? false),
+    report: setIsSubmitting,
+    onOutsideValue: (value) => {
+      // The editor reads its value only once. Left with the older text, the next key would save that over the newer one.
+      if (!hasTyped.current) (editorRef ?? localEditorRef).current?.setEditorValue(value);
+    },
   });
   // store hooks
   const { getWorkspaceBySlug } = useWorkspace();
@@ -143,94 +135,25 @@ export const DescriptionInput = observer(function DescriptionInput(props: Props)
   // translation
   const { t } = useTranslation();
 
-  // One request at a time: an older text that arrives after a newer one would replace it on the server
-  const saveDescription = useCallback(async () => {
-    isSaveRequested.current = true;
-    if (isSaving.current) return;
-    isSaving.current = true;
-
-    while (isSaveRequested.current) {
-      isSaveRequested.current = false;
-      const edit = unsavedEdit.current;
-      if (!edit) break;
-
-      let isSaved = false;
-      try {
-        await handlers.current.onSubmit(
-          { description_html: edit.description_html, description_json: edit.description_json },
-          edit.isMigrationUpdate
-        );
-        isSaved = true;
-        lastSavedContent.current = edit.description_html;
-        setLocalDescription(edit.description_html);
-      } catch (error) {
-        console.error("Failed to save description:", error);
-      }
-
-      // Newer text exists: it has its own save coming, which will report
-      if (unsavedEdit.current !== edit) continue;
-      if (isSaved) unsavedEdit.current = null;
-      handlers.current.setIsSubmitting(isSaved ? "submitted" : "failed");
-    }
-
-    isSaving.current = false;
-  }, []);
-
-  // take over a new value from outside
-  useEffect(() => {
-    if (!entityId) return;
-    // The store changes the value while a save runs, and puts the old one back when it fails: neither may drop an edit
-    if (unsavedEdit.current && lastEntityId.current === entityId) return;
-    lastEntityId.current = entityId;
-    unsavedEdit.current = null;
-    const normalizedValue = initialValue?.trim() === "" ? "<p></p>" : (initialValue ?? "<p></p>");
-    lastSavedContent.current = normalizedValue;
-    setLocalDescription(normalizedValue);
-  }, [entityId, initialValue]);
-
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  const debouncedSave = useCallback(debounce(saveDescription, 1500), [saveDescription]);
-
-  // On unmount save what is unsaved. During a running save this asks for one more round, which sends the newer text, or
-  // the same one again if it was refused.
-  useEffect(
-    () => () => {
-      debouncedSave.cancel();
-      if (unsavedEdit.current) void saveDescription();
-    },
-    [debouncedSave, saveDescription]
-  );
-
   if (!workspaceDetails) return null;
-
-  if (!localDescription) return <DescriptionInputLoader />;
 
   return (
     <RichTextEditor
       key={entityId}
       editable={!disabled}
-      ref={editorRef}
+      ref={editorRef ?? localEditorRef}
       id={entityId}
       issueSequenceId={issueSequenceId}
       disabledExtensions={disabledExtensions}
-      initialValue={localDescription}
+      initialValue={queue.unsaved?.text ?? queue.saved}
       value={swrDescription ?? null}
       workspaceSlug={workspaceSlug}
       workspaceId={workspaceDetails.id}
       projectId={projectId}
       dragDropEnabled
       onChange={(description_json, description_html, options) => {
-        const previousEdit = unsavedEdit.current;
-        // With an edit pending, typing back to the saved text is an edit too: the pending one would be saved otherwise
-        if (!previousEdit && description_html === lastSavedContent.current) return;
-        setIsSubmitting("submitting");
-        unsavedEdit.current = {
-          description_html,
-          description_json,
-          // A migration update leaves no history, so it may not take a person's unsaved words along
-          isMigrationUpdate: !!options?.isMigrationUpdate && (previousEdit?.isMigrationUpdate ?? true),
-        };
-        void debouncedSave();
+        if (!options?.isMigrationUpdate) hasTyped.current = true;
+        queue.change({ text: description_html, json: description_json, isMigrationUpdate: options?.isMigrationUpdate });
       }}
       placeholder={placeholder ?? ((isFocused, value) => t(getDescriptionPlaceholderI18n(isFocused, value)))}
       searchMentionCallback={async (payload) =>

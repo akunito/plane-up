@@ -4,7 +4,7 @@
  * See the LICENSE file for details.
  */
 
-import { isEqual, concat, get, indexOf, isEmpty, orderBy, pull, set, uniq, update, clone } from "lodash-es";
+import { isEqual, concat, get, indexOf, isEmpty, orderBy, pick, pull, set, uniq, update, clone } from "lodash-es";
 import { action, computed, makeObservable, observable, reaction, runInAction } from "mobx";
 import { computedFn } from "mobx-utils";
 // plane constants
@@ -592,7 +592,8 @@ export abstract class BaseIssuesStore implements IBaseIssuesStore {
       this.fetchParentStats(workspaceSlug, projectId);
     } catch (error) {
       // If errored out update store again to revert the change
-      this.rootIssueStore.issues.updateIssue(issueId, issueBeforeUpdate ?? {});
+      // Only what this update changed: another one may have saved a new description meanwhile
+      this.rootIssueStore.issues.updateIssue(issueId, pick(issueBeforeUpdate, Object.keys(data)));
       this.updateIssueList(issueBeforeUpdate, { ...issueBeforeUpdate, ...data } as TIssue);
       throw error;
     }

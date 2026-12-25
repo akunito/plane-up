@@ -10,7 +10,7 @@ import type { TInboxIssue, TIssue, TInboxIssueWithPagination } from "@plane/type
 import { EInboxIssueSource } from "@plane/types";
 // helpers
 // services
-import { APIService } from "@/services/api.service";
+import { APIService, SAVE_TIMEOUT } from "@/services/api.service";
 
 export class InboxIssueService extends APIService {
   constructor() {
@@ -68,9 +68,11 @@ export class InboxIssueService extends APIService {
     inboxIssueId: string,
     data: Partial<TIssue>
   ): Promise<TInboxIssue> {
-    return this.patch(`/api/workspaces/${workspaceSlug}/projects/${projectId}/inbox-issues/${inboxIssueId}/`, {
-      issue: data,
-    })
+    return this.patch(
+      `/api/workspaces/${workspaceSlug}/projects/${projectId}/inbox-issues/${inboxIssueId}/`,
+      { issue: data },
+      { timeout: SAVE_TIMEOUT }
+    )
       .then((response) => response?.data)
       .catch((error) => {
         throw error?.response?.data;

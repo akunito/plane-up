@@ -9,6 +9,12 @@ import type { AxiosInstance, AxiosRequestConfig } from "axios";
 import { create, isCancel } from "axios";
 
 /**
+ * For saving a work item (ms). The next autosave waits for this one, so a request that a lost connection leaves open
+ * would hold back every later text. Aborting it does not take back what the server has already read.
+ */
+export const SAVE_TIMEOUT = 30_000;
+
+/**
  * Make sure a rejected request always carries a `response.data` (APLANE-36).
  *
  * Census of the throw sites, 2026-11-06: 376 `throw error?.response?.data`, 21

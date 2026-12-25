@@ -38,8 +38,7 @@ vi.mock("@/components/issues/peek-overview/view", async () => {
       <PeekOverviewIssueDetails
         {...(props as React.ComponentProps<typeof PeekOverviewIssueDetails>)}
         isArchived={false}
-        isSubmitting="saved"
-        setIsSubmitting={vi.fn()}
+        setStatus={vi.fn()}
       />
     ),
   };
@@ -98,8 +97,7 @@ const places = {
           } as never
         }
         isEditable
-        isSubmitting="saved"
-        setIsSubmitting={vi.fn()}
+        setStatus={vi.fn()}
       />
     ),
 };

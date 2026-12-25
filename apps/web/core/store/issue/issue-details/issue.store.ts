@@ -187,10 +187,11 @@ export class IssueStore implements IIssueStore {
         ? this.rootIssueDetailStore.rootIssueStore.projectEpics
         : this.rootIssueDetailStore.rootIssueStore.projectIssues;
 
-    await Promise.all([
-      currentStore.updateIssue(workspaceSlug, projectId, issueId, data),
-      this.rootIssueDetailStore.activity.fetchActivities(workspaceSlug, projectId, issueId),
-    ]);
+    await currentStore.updateIssue(workspaceSlug, projectId, issueId, data);
+    // Only the update decides whether it was saved
+    this.rootIssueDetailStore.activity
+      .fetchActivities(workspaceSlug, projectId, issueId)
+      .catch((error) => console.error("Failed to fetch the activity:", error));
   };
 
   removeIssue = async (workspaceSlug: string, projectId: string, issueId: string) => {
