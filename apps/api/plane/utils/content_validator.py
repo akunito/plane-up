@@ -15,21 +15,15 @@ logger = logging.getLogger("plane.api")
 # Maximum allowed size for binary data (10MB)
 MAX_SIZE = 10 * 1024 * 1024
 
-# Suspicious patterns for binary data content
-SUSPICIOUS_BINARY_PATTERNS = [
-    "<html",
-    "<!doctype",
-    "<script",
-    "javascript:",
-    "data:",
-    "<iframe",
-]
-
 
 def validate_binary_data(data):
     """
-    Validate that binary data appears to be a valid document format
-    and doesn't contain malicious content.
+    Validate the size of a binary document body (a Yjs update).
+
+    Its text is the writer's own and is not judged: "Metadata:" or "<script>" at the start of a page is no attack, and
+    refusing it lost the page (APLANE-109). It is never served as HTML: the API sends it as an octet-stream attachment
+    or base64, the editor reads it into its own schema. What is shown as HTML is description_html, see
+    validate_html_content.
 
     Args:
         data (bytes or str): The binary data to validate, or base64-encoded string
@@ -56,14 +50,6 @@ def validate_binary_data(data):
     # Basic format validation
     if len(binary_data) < 4:
         return False, "Binary data too short to be valid document format"
-
-    # Check for suspicious text patterns (HTML/JS)
-    try:
-        decoded_text = binary_data.decode("utf-8", errors="ignore")[:200]
-        if any(pattern in decoded_text.lower() for pattern in SUSPICIOUS_BINARY_PATTERNS):
-            return False, "Binary data contains suspicious content patterns"
-    except Exception:
-        pass  # Binary data might not be decodable as text, which is fine
 
     return True, None
 
