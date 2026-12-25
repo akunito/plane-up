@@ -424,12 +424,15 @@ export class ProjectInboxStore implements IProjectInboxStore {
   ): Promise<TInboxIssue> => {
     try {
       this.loader = "issue-loading";
+      const existing = this.getIssueInboxByIssueId(inboxIssueId);
+      existing?.noteFetch();
       const inboxIssue = await this.inboxIssueService.retrieve(workspaceSlug, projectId, inboxIssueId);
       const issueId = inboxIssue?.issue?.id || undefined;
 
       if (inboxIssue && issueId) {
         runInAction(() => {
-          this.createOrUpdateInboxIssue([inboxIssue], workspaceSlug, projectId);
+          const issue = omit(inboxIssue.issue, [...(existing?.savedSinceFetch ?? [])]) as TInboxIssue["issue"];
+          this.createOrUpdateInboxIssue([{ ...inboxIssue, issue }], workspaceSlug, projectId);
           set(this, "loader", undefined);
         });
         await Promise.all([

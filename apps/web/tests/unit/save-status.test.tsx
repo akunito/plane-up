@@ -99,6 +99,65 @@ it("signing out forgets unsent comments", () => {
   expect(renderHook(() => useCommentDraft("a")).result.current.html).toBe("<p></p>");
 });
 
+describe("an intake item asked for again", () => {
+  const row = (issue: object) => ({ id: "x", status: -2, issue: { id: "a", ...issue } }) as never;
+  const setUp = () => {
+    const root = new RootStore();
+    const inbox = root.projectInbox;
+    Object.assign(root.issue.issueDetail, {
+      fetchReactions: vi.fn(),
+      fetchActivities: vi.fn(),
+      fetchComments: vi.fn(),
+      fetchAttachments: vi.fn(),
+    });
+    inbox.createOrUpdateInboxIssue([row({ name: "Old", description_html: "old" })], "ws", "p");
+    const item = inbox.getIssueInboxByIssueId("a");
+    let answer!: (value: never) => void;
+    vi.spyOn(InboxIssueService.prototype, "retrieve").mockImplementation(
+      () => new Promise((resolve) => (answer = resolve))
+    );
+    let saved!: () => void;
+    vi.spyOn(InboxIssueService.prototype, "updateIssue").mockReturnValue(
+      new Promise((resolve) => (saved = resolve as () => void))
+    );
+    return {
+      item,
+      save: () => item.updateIssue({ description_html: "mine" }),
+      saved: () => saved(),
+      ask: () => inbox.fetchInboxIssueById("ws", "p", "a"),
+      answer: (issue: object) => answer(row(issue)),
+    };
+  };
+  const older = { name: "Newer", description_html: "old" };
+
+  it("keeps a text that was saved while the older answer was on its way", async () => {
+    const { item, save, saved, ask, answer } = setUp();
+    const asking = ask();
+    const saving = save();
+    saved();
+    await saving;
+    answer(older);
+    await asking;
+    expect(item.issue).toMatchObject({ name: "Newer", description_html: "mine" });
+
+    const again = ask();
+    answer({ description_html: "by another" });
+    await again;
+    expect(item.issue.description_html).toBe("by another");
+  });
+
+  it("keeps a text whose save began before and ends after it", async () => {
+    const { item, save, saved, ask, answer } = setUp();
+    const saving = save();
+    const asking = ask();
+    answer(older);
+    await asking;
+    saved();
+    await saving;
+    expect(item.issue).toMatchObject({ name: "Newer", description_html: "mine" });
+  });
+});
+
 it("a failed fetch of the activity does not turn a saved work item into a refused one", async () => {
   vi.spyOn(console, "error").mockImplementation(() => {});
   const updateIssue = vi.fn().mockResolvedValue(undefined);

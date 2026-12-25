@@ -4,7 +4,7 @@
  * See the LICENSE file for details.
  */
 
-import { clone, set } from "lodash-es";
+import { clone, pull, set } from "lodash-es";
 import { makeObservable, observable, runInAction, action } from "mobx";
 import type {
   TInboxIssue,
@@ -32,7 +32,9 @@ export interface IInboxIssueStore {
   duplicate_to: string | undefined;
   created_by: string | undefined;
   duplicate_issue_detail: TInboxDuplicateIssueDetails | undefined;
+  savedSinceFetch: Set<string>;
   // actions
+  noteFetch: () => void;
   updateInboxIssueStatus: (status: TInboxIssueStatus) => Promise<void>; // accept, decline
   updateInboxIssueDuplicateTo: (issueId: string) => Promise<void>; // connecting the inbox issue to the project existing issue
   updateInboxIssueSnoozeTill: (date: Date | undefined) => Promise<void>; // snooze the issue
@@ -54,6 +56,9 @@ export class InboxIssueStore implements IInboxIssueStore {
   duplicate_issue_detail: TInboxDuplicateIssueDetails | undefined = undefined;
   workspaceSlug: string;
   projectId: string;
+  /** Names of the fields */
+  savedSinceFetch = new Set<string>();
+  private saving: Partial<TIssue>[] = [];
   // services
   inboxIssueService;
   issueService;
@@ -96,6 +101,11 @@ export class InboxIssueStore implements IInboxIssueStore {
       fetchIssueActivity: action,
     });
   }
+
+  /** The answer to a fetch that begins now may be older than what is being saved, or is saved until it comes */
+  noteFetch = () => {
+    this.savedSinceFetch = new Set(this.saving.flatMap((issue) => Object.keys(issue)));
+  };
 
   updateInboxIssueStatus = async (status: TInboxIssueStatus) => {
     const previousData: Partial<TInboxIssue> = {
@@ -219,6 +229,8 @@ export class InboxIssueStore implements IInboxIssueStore {
 
   updateIssue = async (issue: Partial<TIssue>) => {
     const inboxIssue = clone(this.issue);
+    this.saving.push(issue);
+    Object.keys(issue).forEach((key) => this.savedSinceFetch.add(key));
     try {
       if (!this.issue.id) return;
       Object.keys(issue).forEach((key) => {
@@ -234,11 +246,15 @@ export class InboxIssueStore implements IInboxIssueStore {
         set(this.issue, issueKey, inboxIssue[issueKey]);
       });
       throw error;
+    } finally {
+      pull(this.saving, issue);
     }
   };
 
   updateProjectIssue = async (issue: Partial<TIssue>) => {
     const inboxIssue = clone(this.issue);
+    this.saving.push(issue);
+    Object.keys(issue).forEach((key) => this.savedSinceFetch.add(key));
     try {
       if (!this.issue.id) return;
       Object.keys(issue).forEach((key) => {
@@ -268,6 +284,8 @@ export class InboxIssueStore implements IInboxIssueStore {
         const issueKey = key as keyof TIssue;
         set(this.issue, issueKey, inboxIssue[issueKey]);
       });
+    } finally {
+      pull(this.saving, issue);
     }
   };
 

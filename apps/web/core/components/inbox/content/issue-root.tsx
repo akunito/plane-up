@@ -23,7 +23,6 @@ import { IssueTitleInput } from "@/components/issues/title-input";
 // hooks
 import { useIssueDetail } from "@/hooks/store/use-issue-detail";
 import { useMember } from "@/hooks/store/use-member";
-import { useProjectInbox } from "@/hooks/store/use-project-inbox";
 import { useUser } from "@/hooks/store/user";
 import type { TSetSaveStatus } from "@/hooks/use-save-status";
 // services
@@ -50,7 +49,6 @@ export const InboxIssueMainContent = observer(function InboxIssueMainContent(pro
   // store hooks
   const { data: currentUser } = useUser();
   const { getUserDetails } = useMember();
-  const { loader } = useProjectInbox();
   const { removeIssue, archiveIssue } = useIssueDetail();
 
   // derived values
@@ -132,7 +130,7 @@ export const InboxIssueMainContent = observer(function InboxIssueMainContent(pro
           containerClassName="-ml-3"
         />
 
-        {loader === "issue-loading" || issue.description_html === undefined ? (
+        {issue.description_html === undefined ? (
           <DescriptionInputLoader />
         ) : (
           <DescriptionInput

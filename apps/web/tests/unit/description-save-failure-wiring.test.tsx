@@ -168,10 +168,12 @@ const parents = {
 
 it.each(Object.entries(parents))("%s keeps one title and one description when it renders again", (_name, parent) => {
   const { rerender } = render(parent());
-  // Intake shows a placeholder for the description while it loads
+  screen.getByTestId("description").dataset.first = "";
+  // A description that is shown stays while intake is asked again
   for (const loader of [undefined, "issue-loading", undefined, undefined]) {
     intake.loader = loader;
     rerender(parent());
   }
   expect([screen.getAllByTestId("title").length, screen.getAllByTestId("description").length]).toEqual([1, 1]);
+  expect(screen.getByTestId("description").dataset.first).toBe("");
 });
