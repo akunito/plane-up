@@ -27,6 +27,7 @@ from plane.api.serializers import (
 )
 from plane.app.permissions import ProjectLitePermission
 from plane.bgtasks.issue_activities_task import issue_activity
+from plane.bgtasks.issue_description_version_task import issue_description_version_task
 from plane.db.models import Intake, IntakeIssue, Issue, Project, ProjectMember, State, StateGroup, WorkspaceMember
 from plane.utils.favorites import drop_work_item_favorites
 from plane.utils.recent_visits import drop_work_item_recent_visits
@@ -232,6 +233,10 @@ class IntakeIssueListCreateAPIEndpoint(BaseAPIView):
             intake=str(intake_issue.id),
         )
 
+        issue_description_version_task.delay(
+            updated_issue=None, issue_id=str(issue.id), user_id=request.user.id, is_creating=True
+        )
+
         serializer = IntakeIssueSerializer(intake_issue)
         return Response(serializer.data, status=status.HTTP_201_CREATED)
 
@@ -423,7 +428,7 @@ class IntakeIssueDetailAPIEndpoint(BaseAPIView):
 
         # Both serializers are valid, now save them
         if issue_serializer:
-            current_instance = issue
+            current_instance = json.dumps(IssueSerializer(issue).data, cls=DjangoJSONEncoder)
             # Log all the updates; read-only fields are ignored on save, so they are not reported either.
             requested_data = json.dumps(writable_data(issue_serializer, issue_data), cls=DjangoJSONEncoder)
             issue_activity.delay(
@@ -432,14 +437,14 @@ class IntakeIssueDetailAPIEndpoint(BaseAPIView):
                 actor_id=str(request.user.id),
                 issue_id=str(issue_id),
                 project_id=str(project_id),
-                current_instance=json.dumps(
-                    IssueSerializer(current_instance).data,
-                    cls=DjangoJSONEncoder,
-                ),
+                current_instance=current_instance,
                 epoch=int(timezone.now().timestamp()),
                 intake=str(intake_issue.id),
             )
             issue_serializer.save()
+            issue_description_version_task.delay(
+                updated_issue=current_instance, issue_id=str(issue_id), user_id=request.user.id
+            )
 
         # Save intake issue (state transition happens in serializer's update method)
         if intake_serializer:

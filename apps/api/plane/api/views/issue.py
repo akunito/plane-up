@@ -65,6 +65,7 @@ from plane.app.permissions import (
     ProjectMemberPermission,
 )
 from plane.bgtasks.issue_activities_task import issue_activity
+from plane.bgtasks.issue_description_version_task import issue_description_version_task
 from plane.db.models import (
     Issue,
     IssueActivity,
@@ -594,6 +595,13 @@ class IssueListCreateAPIEndpoint(BaseAPIView):
                 slug=slug,
                 origin=base_host(request=request, is_app=True),
             )
+            # Keep the first text, as the web app's create does
+            issue_description_version_task.delay(
+                updated_issue=None,
+                issue_id=str(serializer.data["id"]),
+                user_id=request.user.id,
+                is_creating=True,
+            )
             return Response(serializer.data, status=status.HTTP_201_CREATED)
         return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
 
@@ -890,6 +898,11 @@ class IssueDetailAPIEndpoint(BaseAPIView):
                 actor_id=request.user.id,
                 slug=slug,
                 origin=base_host(request=request, is_app=True),
+            )
+            issue_description_version_task.delay(
+                updated_issue=current_instance,
+                issue_id=str(pk),
+                user_id=request.user.id,
             )
             return Response(serializer.data, status=status.HTTP_200_OK)
         return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
