@@ -13,11 +13,17 @@ const nothing = vi.hoisted(() => () => null);
 vi.mock("@/components/editor/rich-text", () => ({
   RichTextEditor: forwardRef<
     object,
-    { id: string; initialValue: string; onChange: (json: object, html: string) => void }
+    { id: string; initialValue: string; onChange: (json: object, html: string, options: object) => void }
   >(function Editor({ id, initialValue, onChange }, ref) {
     useImperativeHandle(ref, () => ({ isEditorReadyToDiscard: () => true, clearEditor: () => {} }));
     return (
-      <textarea aria-label={id} defaultValue={initialValue} onChange={(event) => onChange({}, event.target.value)} />
+      <textarea
+        aria-label={id}
+        defaultValue={initialValue}
+        onChange={(event) =>
+          onChange({}, event.target.value, { isMigrationUpdate: event.target.value.includes("data-id") })
+        }
+      />
     );
   }),
 }));
@@ -203,4 +209,40 @@ it("with nothing unsaved the dialog opens as before and sends nothing", async ()
   expect(dialogTitle().value).toBe("old title");
   expect(dialogText().value).toBe("<p>old</p>");
   expect(saves).toEqual([]);
+});
+
+const blockIds = "<p data-id='1'>old</p>";
+
+it("block ids that the editor added are not words: the dialog fetches and does not send them", async () => {
+  fetchIssue.mockResolvedValue({ ...item, description_html: "<p>newer, from somebody else</p>" });
+  const { rerender } = render(page());
+  fireEvent.change(screen.getByLabelText("i"), { target: { value: blockIds } });
+  rerender(page({ fetchIssueDetails: true }));
+  await turn();
+  expect(saves).toEqual([]);
+  expect(dialogText().value).toBe("<p>newer, from somebody else</p>");
+  await submit();
+  await turn();
+  expect(saves).toEqual([]);
+  expect(actions.updateIssue.mock.calls[0][2]).toMatchObject({
+    description_html: "<p>newer, from somebody else</p>",
+  });
+});
+
+it("the dialog's request still waits for block ids that are on their way", async () => {
+  vi.useFakeTimers();
+  try {
+    render(page({}));
+    await turn();
+    fireEvent.change(screen.getByLabelText("i"), { target: { value: blockIds } });
+    await act(async () => void (await vi.advanceTimersByTimeAsync(1500)));
+    expect(saves.length).toBe(1);
+    await submit();
+    expect(actions.updateIssue).not.toHaveBeenCalled();
+    await saves[0].end({ isSaved: true });
+    await turn();
+    expect(actions.updateIssue).toHaveBeenCalledTimes(1);
+  } finally {
+    vi.useRealTimers();
+  }
 });

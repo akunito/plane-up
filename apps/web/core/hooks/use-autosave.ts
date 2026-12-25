@@ -97,6 +97,11 @@ class AutosaveQueue {
     return this.running;
   }
 
+  /** Sends what a person typed. Block ids alone wait for their delay: a newer text from outside may still cancel them. */
+  flush() {
+    return this.unsaved && !this.unsaved.isMigrationUpdate ? this.save() : this.running;
+  }
+
   /** One request at a time: an older text that arrives after a newer one would replace it on the server */
   private async run() {
     while (this.isRequested && this.unsaved && this.refusal !== "final") {
@@ -130,15 +135,21 @@ export const clearAutosave = () => {
 const FIELDS = { name: "title", description_html: "description" } as const;
 type TItemTexts = { name?: string; description_html?: string };
 
+const getTyped = (id: string) => {
+  const edit = queues.get(id)?.unsaved;
+  // Block ids alone are no words, and the text around them may be older than the server's
+  return edit?.isMigrationUpdate ? undefined : edit?.text;
+};
+
 /** The words that stand on the screen and are not in the store or on the server yet, for a dialog with a copy of the item */
 export const getUnsavedTexts = (itemId: string | undefined): TItemTexts => ({
-  name: queues.get(`${FIELDS.name}:${itemId}`)?.unsaved?.text,
-  description_html: queues.get(`${FIELDS.description_html}:${itemId}`)?.unsaved?.text,
+  name: getTyped(`${FIELDS.name}:${itemId}`),
+  description_html: getTyped(`${FIELDS.description_html}:${itemId}`),
 });
 
-/** Sends what is unsaved and waits for the answers. A failed text stays in its queue. */
+/** Sends what was typed and waits for the answers. A failed text stays in its queue. */
 export const flushAutosave = (itemId: string | undefined) =>
-  Promise.all(Object.values(FIELDS).map((field) => queues.get(`${field}:${itemId}`)?.save()));
+  Promise.all(Object.values(FIELDS).map((field) => queues.get(`${field}:${itemId}`)?.flush()));
 
 /** These fields were saved past the queue: an older text that was refused must not go out again over them */
 export const dropUnsaved = (itemId: string, savedFields: object) => {
