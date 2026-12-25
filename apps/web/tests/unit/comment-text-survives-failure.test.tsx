@@ -49,6 +49,7 @@ vi.mock("@plane/propel/toast", () => ({ setToast: vi.fn(), TOAST_TYPE: { SUCCESS
 vi.mock("@/hooks/store/use-issue-detail", () => ({
   useIssueDetail: () => ({ ...store, commentReaction: {}, issue: { getIssueById: () => undefined } }),
 }));
+vi.mock("next/navigation", () => ({ useParams: () => ({ workspaceSlug: "ws" }) }));
 vi.mock("@/hooks/store/use-project", () => ({ useProject: () => ({ getProjectById: () => undefined }) }));
 vi.mock("@/hooks/store/use-member", () => ({ useMember: () => ({}) }));
 vi.mock("@/hooks/store/use-editor-asset", () => ({ useEditorAsset: () => ({}) }));
@@ -63,7 +64,9 @@ vi.mock("@/services/issue", () => ({
 
 import { CommentCardEditForm } from "@/components/comments/card/edit-form";
 import { CommentCreate } from "@/components/comments/comment-create";
+import { CommentsWrapper } from "@/components/comments/comments";
 import { useWorkItemCommentOperations } from "@/components/issues/issue-detail/issue-activity/helper";
+import { clearCommentDrafts } from "@/hooks/use-comment-draft";
 import { IssueCommentStore } from "@/store/issue/issue-details/comment.store";
 
 const operations = () => renderHook(() => useWorkItemCommentOperations("ws", "p", "i")).result.current;
@@ -81,6 +84,7 @@ beforeEach(() => {
   store.createComment.mockReset();
   store.updateComment.mockReset();
   patchIssueComment.mockReset();
+  clearCommentDrafts();
 });
 
 describe("a new comment", () => {
@@ -100,6 +104,47 @@ describe("a new comment", () => {
       expect.objectContaining({ comment_html: "<p>long thought</p>" })
     );
     expect(editor().value).toBe("<p></p>");
+  });
+});
+
+describe("an unsent comment", () => {
+  const composer = (entityId: string) => (
+    <CommentsWrapper entityId={entityId} projectId="p" activityOperations={operations()} comments={[]} />
+  );
+
+  it("stays with its item, and is there again when that is opened again", async () => {
+    store.createComment.mockRejectedValueOnce({ error: "500" }).mockResolvedValue({ id: "c" });
+    const { rerender, unmount } = render(composer("a"));
+    type("<p>about a</p>");
+    await send();
+
+    rerender(composer("b"));
+    expect(editor().value).toBe("<p></p>");
+    type("<p>about b</p>");
+    unmount();
+
+    const again = render(composer("a"));
+    expect(editor().value).toBe("<p>about a</p>");
+    await send();
+    expect(store.createComment.mock.lastCall?.at(-1)).toMatchObject({ comment_html: "<p>about a</p>" });
+    again.unmount();
+    render(composer("a"));
+    expect(editor().value).toBe("<p></p>");
+  });
+
+  it("does not come back once it was sent after its item was closed, and leaves what was typed since", async () => {
+    const request = held<unknown>();
+    store.createComment.mockReturnValueOnce(request.promise);
+    const { unmount } = render(composer("a"));
+    type("<p>one</p>");
+    await send();
+    unmount();
+    const again = render(composer("a"));
+    type("<p>one</p><p>two</p>");
+    await act(async () => request.resolve({ id: "c" }));
+    again.unmount();
+    render(composer("a"));
+    expect(editor().value).toBe("<p>two</p>");
   });
 });
 

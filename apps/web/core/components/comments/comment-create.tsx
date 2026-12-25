@@ -4,7 +4,7 @@
  * See the LICENSE file for details.
  */
 
-import { useRef, useState } from "react";
+import { useRef } from "react";
 import { observer } from "mobx-react";
 import { useForm, Controller } from "react-hook-form";
 // plane imports
@@ -15,6 +15,7 @@ import { cn, isCommentEmpty } from "@plane/utils";
 // components
 import { LiteTextEditor } from "@/components/editor/lite-text";
 // hooks
+import { useCommentDraft } from "@/hooks/use-comment-draft";
 import { useWorkspace } from "@/hooks/store/use-workspace";
 // services
 import { FileService } from "@/services/file.service";
@@ -54,7 +55,7 @@ export const CommentCreate = observer(function CommentCreate(props: TCommentCrea
     onSubmitCallback,
   } = props;
   // states
-  const [uploadedAssetIds, setUploadedAssetIds] = useState<string[]>([]);
+  const draft = useCommentDraft(entityId);
   // refs
   const editorRef = useRef<EditorRefApi>(null);
   const isSending = useRef(false);
@@ -69,10 +70,9 @@ export const CommentCreate = observer(function CommentCreate(props: TCommentCrea
     watch,
     formState: { isSubmitting },
     reset,
-    getValues,
   } = useForm<Partial<TIssueComment>>({
     defaultValues: {
-      comment_html: "<p></p>",
+      comment_html: draft.html,
     },
   });
 
@@ -80,27 +80,29 @@ export const CommentCreate = observer(function CommentCreate(props: TCommentCrea
     // createComment reports its own failure and then resolves to nothing: the text stays in the editor for another try
     if (isSending.current) return;
     isSending.current = true;
+    const assetIds = [...draft.assetIds];
     const comment = await activityOperations.createComment(formData).finally(() => (isSending.current = false));
     if (!comment?.id) return;
 
     try {
       onSubmitCallback?.(comment.id);
-      if (uploadedAssetIds.length > 0) {
+      if (assetIds.length > 0) {
         if (projectId) {
           await fileService.updateBulkProjectAssetsUploadStatus(workspaceSlug, projectId.toString(), entityId, {
-            asset_ids: uploadedAssetIds,
+            asset_ids: assetIds,
           });
         } else {
           await fileService.updateBulkWorkspaceAssetsUploadStatus(workspaceSlug, entityId, {
-            asset_ids: uploadedAssetIds,
+            asset_ids: assetIds,
           });
         }
-        setUploadedAssetIds((prev) => prev.filter((id) => !uploadedAssetIds.includes(id)));
+        draft.assetIds = draft.assetIds.filter((id) => !assetIds.includes(id));
       }
     } catch (error) {
       console.error(error);
     } finally {
-      const unsentHTML = getUnsentHTML(formData.comment_html ?? "", getValues("comment_html") ?? "");
+      const unsentHTML = getUnsentHTML(formData.comment_html ?? "", draft.html);
+      draft.html = unsentHTML;
       reset({
         comment_html: unsentHTML,
       });
@@ -140,7 +142,8 @@ export const CommentCreate = observer(function CommentCreate(props: TCommentCrea
                 editable
                 workspaceId={workspaceId}
                 id={"add_comment_" + entityId}
-                value={"<p></p>"}
+                // A value would replace the draft on mounting
+                value={null}
                 workspaceSlug={workspaceSlug}
                 projectId={projectId}
                 onEnterKeyPress={(e) => {
@@ -151,18 +154,21 @@ export const CommentCreate = observer(function CommentCreate(props: TCommentCrea
                 ref={editorRef}
                 initialValue={value ?? "<p></p>"}
                 containerClassName="min-h-min"
-                onChange={(comment_json, comment_html) => onChange(comment_html)}
+                onChange={(_comment_json, comment_html) => {
+                  draft.html = comment_html;
+                  onChange(comment_html);
+                }}
                 accessSpecifier={accessValue ?? EIssueCommentAccessSpecifier.INTERNAL}
                 handleAccessChange={onAccessChange}
                 isSubmitting={isSubmitting}
                 uploadFile={async (blockId, file) => {
                   const { asset_id } = await activityOperations.uploadCommentAsset(blockId, file);
-                  setUploadedAssetIds((prev) => [...prev, asset_id]);
+                  draft.assetIds.push(asset_id);
                   return asset_id;
                 }}
                 duplicateFile={async (assetId: string) => {
                   const { asset_id } = await activityOperations.duplicateCommentAsset(assetId);
-                  setUploadedAssetIds((prev) => [...prev, asset_id]);
+                  draft.assetIds.push(asset_id);
                   return asset_id;
                 }}
                 showToolbarInitially={showToolbarInitially}

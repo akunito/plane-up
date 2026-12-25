@@ -46,6 +46,7 @@ export const CommentsWrapper = observer(function CommentsWrapper(props: TComment
     () =>
       isEditingAllowed && (
         <CommentCreate
+          key={entityId}
           workspaceSlug={workspaceSlug}
           entityId={entityId}
           activityOperations={activityOperations}

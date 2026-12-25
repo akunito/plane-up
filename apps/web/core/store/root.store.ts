@@ -10,6 +10,7 @@ import { FALLBACK_LANGUAGE, setLanguage } from "@plane/i18n";
 import type { IWorkItemFilterStore } from "@plane/shared-state";
 import { WorkItemFilterStore } from "@plane/shared-state";
 import { clearAutosave } from "@/hooks/use-autosave";
+import { clearCommentDrafts } from "@/hooks/use-comment-draft";
 // plane web store
 import type { IBaseAnalyticsStore as IAnalyticsStore } from "@/store/analytics.store";
 import { BaseAnalyticsStore as AnalyticsStore } from "@/store/analytics.store";
@@ -140,6 +141,7 @@ export class CoreRootStore {
 
   resetOnSignOut() {
     clearAutosave();
+    clearCommentDrafts();
     // handling the system theme when user logged out from the app
     localStorage.setItem("theme", "system");
     void setLanguage(FALLBACK_LANGUAGE);
