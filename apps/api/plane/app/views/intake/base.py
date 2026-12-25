@@ -496,11 +496,12 @@ class IntakeIssueViewSet(BaseViewSet):
                         intake=str(intake_issue.id),
                     )
                     # updated issue description version
-                    issue_description_version_task.delay(
-                        updated_issue=issue_current_instance,
-                        issue_id=str(pk),
-                        user_id=request.user.id,
-                    )
+                    if "description_html" in issue_data:
+                        issue_description_version_task.delay(
+                            updated_issue=issue_current_instance,
+                            issue_id=str(pk),
+                            user_id=request.user.id,
+                        )
 
         if intake_serializer:
             intake_serializer.save()

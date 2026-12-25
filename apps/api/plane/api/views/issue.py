@@ -899,11 +899,12 @@ class IssueDetailAPIEndpoint(BaseAPIView):
                 slug=slug,
                 origin=base_host(request=request, is_app=True),
             )
-            issue_description_version_task.delay(
-                updated_issue=current_instance,
-                issue_id=str(pk),
-                user_id=request.user.id,
-            )
+            if "description_html" in request.data:
+                issue_description_version_task.delay(
+                    updated_issue=current_instance,
+                    issue_id=str(pk),
+                    user_id=request.user.id,
+                )
             return Response(serializer.data, status=status.HTTP_200_OK)
         return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
 

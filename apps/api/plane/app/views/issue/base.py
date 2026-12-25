@@ -709,11 +709,12 @@ class IssueViewSet(BaseViewSet):
                     origin=base_host(request=request, is_app=True),
                 )
                 # updated issue description version
-                issue_description_version_task.delay(
-                    updated_issue=current_instance,
-                    issue_id=str(serializer.data.get("id", None)),
-                    user_id=request.user.id,
-                )
+                if "description_html" in request.data:
+                    issue_description_version_task.delay(
+                        updated_issue=current_instance,
+                        issue_id=str(serializer.data.get("id", None)),
+                        user_id=request.user.id,
+                    )
             return Response(status=status.HTTP_204_NO_CONTENT)
         return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
 

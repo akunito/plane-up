@@ -4,6 +4,8 @@
 
 """APLANE-110: descriptions changed through the external API keep versions, by the same rule as the web app's."""
 
+from unittest import mock
+
 import pytest
 from rest_framework import status
 from rest_framework.test import APIClient
@@ -97,6 +99,35 @@ def test_a_patch_without_a_new_description_adds_none(api_key_client, project, is
     assert response.status_code == status.HTTP_200_OK, response.data
     patch(api_key_client, project, issue.id, "one")
 
+    assert versions() == []
+
+
+@pytest.mark.parametrize("path", ["work-items", "issues", "intake-issues"])
+@pytest.mark.parametrize("door", ["app", "v1"])
+def test_a_change_of_priority_is_not_credited_with_anothers_text(api_token, create_user, project, issue, door, path):
+    """Somebody else saves a text while this request runs. Its own version task credits that person."""
+    if (door, path) == ("app", "work-items"):
+        pytest.skip("no such URL")
+    intake = Intake.objects.create(name="Intake", project=project, workspace=project.workspace, is_default=True)
+    IntakeIssue.objects.create(intake=intake, issue=issue, project=project, workspace=project.workspace)
+    client, url = APIClient(), v1_url(project, f"{path}/{issue.id}/")
+    client.credentials(HTTP_X_API_KEY=api_token.token)
+    if door == "app":
+        client, url = APIClient(), url.replace("/api/v1/", "/api/")
+        client.force_authenticate(user=create_user)
+    save = Issue.save
+
+    def save_after_another(self, *args, **kwargs):
+        Issue.objects.filter(pk=self.pk).update(description_html="<p>by another</p>")
+        return save(self, *args, **kwargs)
+
+    body = {"priority": "high"}
+    with mock.patch.object(Issue, "save", save_after_another):
+        response = client.patch(url, {"issue": body} if path == "intake-issues" else body, format="json")
+
+    assert response.status_code in (200, 204), response.data
+    row = Issue.objects.get(pk=issue.pk)
+    assert (row.priority, row.description_html) == ("high", "<p>by another</p>")
     assert versions() == []
 
 

@@ -442,9 +442,10 @@ class IntakeIssueDetailAPIEndpoint(BaseAPIView):
                 intake=str(intake_issue.id),
             )
             issue_serializer.save()
-            issue_description_version_task.delay(
-                updated_issue=current_instance, issue_id=str(issue_id), user_id=request.user.id
-            )
+            if "description_html" in issue_data:
+                issue_description_version_task.delay(
+                    updated_issue=current_instance, issue_id=str(issue_id), user_id=request.user.id
+                )
 
         # Save intake issue (state transition happens in serializer's update method)
         if intake_serializer:
