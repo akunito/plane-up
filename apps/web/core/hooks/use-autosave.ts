@@ -34,6 +34,7 @@ class AutosaveQueue {
   /** One for each open view of the field */
   reports = new Set<TReport>();
   private saving: TAutosaveEdit | undefined;
+  private running = Promise.resolve();
   private isRequested = false;
   private timer: ReturnType<typeof setTimeout> | undefined;
 
@@ -88,11 +89,16 @@ class AutosaveQueue {
     this.saved = value;
   }
 
-  /** One request at a time: an older text that arrives after a newer one would replace it on the server */
-  async save() {
+  /** Ends when nothing is on its way any more */
+  save() {
     clearTimeout(this.timer);
     this.isRequested = true;
-    if (this.saving) return;
+    if (!this.saving) this.running = this.run();
+    return this.running;
+  }
+
+  /** One request at a time: an older text that arrives after a newer one would replace it on the server */
+  private async run() {
     while (this.isRequested && this.unsaved && this.refusal !== "final") {
       this.isRequested = false;
       const edit = this.unsaved;
@@ -119,6 +125,24 @@ const queues = new Map<string, AutosaveQueue>();
 export const clearAutosave = () => {
   for (const queue of queues.values()) queue.unsaved = undefined;
   queues.clear();
+};
+
+const FIELDS = { name: "title", description_html: "description" } as const;
+type TItemTexts = { name?: string; description_html?: string };
+
+/** The words that stand on the screen and are not in the store or on the server yet, for a dialog with a copy of the item */
+export const getUnsavedTexts = (itemId: string | undefined): TItemTexts => ({
+  name: queues.get(`${FIELDS.name}:${itemId}`)?.unsaved?.text,
+  description_html: queues.get(`${FIELDS.description_html}:${itemId}`)?.unsaved?.text,
+});
+
+/** Sends what is unsaved and waits for the answers. A failed text stays in its queue. */
+export const flushAutosave = (itemId: string | undefined) =>
+  Promise.all(Object.values(FIELDS).map((field) => queues.get(`${field}:${itemId}`)?.save()));
+
+/** These fields were saved past the queue: an older text that was refused must not go out again over them */
+export const dropUnsaved = (itemId: string, savedFields: object) => {
+  for (const [key, field] of Object.entries(FIELDS)) if (key in savedFields) queues.get(`${field}:${itemId}`)?.drop();
 };
 
 const retryRefused = () => {

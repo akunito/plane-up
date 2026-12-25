@@ -21,6 +21,7 @@ import { useIssueDetail } from "@/hooks/store/use-issue-detail";
 import { useIssues } from "@/hooks/store/use-issues";
 import { useModule } from "@/hooks/store/use-module";
 import { useProject } from "@/hooks/store/use-project";
+import { dropUnsaved, flushAutosave, getUnsavedTexts } from "@/hooks/use-autosave";
 import { useIssueStoreType } from "@/hooks/use-issue-layout-store";
 import { useIssuesActions } from "@/hooks/use-issues-actions";
 // services
@@ -66,6 +67,9 @@ export const CreateUpdateIssueModalBase = observer(function CreateUpdateIssueMod
   const [description, setDescription] = useState<string | undefined>(undefined);
   const [uploadedAssetIds, setUploadedAssetIds] = useState<string[]>([]);
   const [isDuplicateModalOpen, setIsDuplicateModalOpen] = useState(false);
+  // The item may be open behind the dialog, with words that data does not have yet
+  const [itemId] = useState(data?.id ?? data?.sourceIssueId);
+  const [unsaved] = useState(() => getUnsavedTexts(itemId));
   // store hooks
   const { t } = useTranslation();
   const { workspaceSlug, projectId: routerProjectId, cycleId, moduleId, workItem } = useParams();
@@ -84,9 +88,11 @@ export const CreateUpdateIssueModalBase = observer(function CreateUpdateIssueMod
   const projectIdFromRouter = getProjectByIdentifier(routerProjectIdentifier)?.id;
   const projectId = data?.project_id ?? routerProjectId?.toString() ?? projectIdFromRouter;
 
+  useEffect(() => void flushAutosave(itemId), [itemId]);
+
   const fetchIssueDetail = async (issueId: string | undefined) => {
-    setDescription(undefined);
-    if (!workspaceSlug) return;
+    setDescription(unsaved.description_html);
+    if (!workspaceSlug || unsaved.description_html !== undefined) return;
 
     if (!projectId || issueId === undefined || !fetchIssueDetails) {
       // Set description to the issue description from the props if available
@@ -327,6 +333,7 @@ export const CreateUpdateIssueModalBase = observer(function CreateUpdateIssueMod
     try {
       if (isDraft) await draftIssues.updateIssue(workspaceSlug.toString(), data.id, payload);
       else if (updateIssue) await updateIssue(payload.project_id, data.id, payload);
+      dropUnsaved(data.id, payload);
 
       // Run cycle, module, and property changes sequentially to avoid
       // optimistic store writes from racing against each other.
@@ -361,6 +368,8 @@ export const CreateUpdateIssueModalBase = observer(function CreateUpdateIssueMod
         title: t("error"),
         message: error?.error ?? t("issue_could_not_be_updated"),
       });
+      // The form empties itself otherwise
+      throw error;
     }
   };
 
@@ -372,6 +381,8 @@ export const CreateUpdateIssueModalBase = observer(function CreateUpdateIssueMod
     let response: TIssue | undefined = undefined;
 
     try {
+      // An older text that is on its way must not arrive after this one
+      if (data?.id) await flushAutosave(data.id);
       if (beforeFormSubmit) await beforeFormSubmit();
       if (!data?.id) response = await handleCreateIssue(payload, is_draft_issue);
       else response = await handleUpdateIssue(payload);
@@ -393,6 +404,7 @@ export const CreateUpdateIssueModalBase = observer(function CreateUpdateIssueMod
     issueTitleRef: issueTitleRef,
     data: {
       ...data,
+      ...(unsaved.name !== undefined && { name: data?.id ? unsaved.name : `${unsaved.name} (copy)` }),
       description_html: description,
       cycle_id: data?.cycle_id ? data?.cycle_id : cycleId ? cycleId.toString() : null,
       module_ids: data?.module_ids ? data?.module_ids : moduleId ? [moduleId.toString()] : null,
