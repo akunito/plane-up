@@ -121,7 +121,6 @@ beforeEach(() => {
   setIsSubmitting.mockReset();
   setEditorValue.mockReset();
   vi.useFakeTimers();
-  vi.spyOn(console, "error").mockImplementation(() => {});
 });
 afterEach(() => {
   // First, or closing would send what the test left unsaved

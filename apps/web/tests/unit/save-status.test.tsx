@@ -41,11 +41,14 @@ import { IssueMainContent } from "@/components/issues/issue-detail/main-content"
 // First, because the stores import each other and only load from here
 import "@/lib/store-context";
 import { clearAutosave, useAutosave } from "@/hooks/use-autosave";
+import { useCommentDraft } from "@/hooks/use-comment-draft";
+import { useSaveStatus } from "@/hooks/use-save-status";
 import { saveError } from "@/services/api.service";
 import { InboxIssueService } from "@/services/inbox/inbox-issue.service";
 import { IssueService } from "@/services/issue/issue.service";
 import { BaseIssuesStore } from "@/store/issue/helpers/base-issues.store";
 import { IssueStore } from "@/store/issue/issue-details/issue.store";
+import { RootStore } from "@/store/root.store";
 
 const report = (field: "title" | "description", value: TNameDescriptionLoader) =>
   act(async () => (set[field] as SetStatus)(value));
@@ -72,6 +75,28 @@ it("a saved title does not cover a refused description", async () => {
 
   await report("description", "submitted");
   expect(screen.getByText("Saved")).toBeTruthy();
+});
+
+it("a key pressed in an unsaved text does not render the item again", () => {
+  let renders = 0;
+  const { result } = renderHook(() => {
+    renders++;
+    return useSaveStatus();
+  });
+  act(() => result.current[1]("title", "submitting"));
+  // React renders once more before it gives up on equal states
+  act(() => result.current[1]("title", "submitting"));
+  const before = renders;
+  for (let i = 0; i < 10; i++) act(() => result.current[1]("title", "submitting"));
+  expect(renders).toBe(before);
+});
+
+it("signing out forgets unsent comments", () => {
+  const draft = renderHook(() => useCommentDraft("a")).result.current;
+  draft.html = "<p>private</p>";
+  expect(renderHook(() => useCommentDraft("a")).result.current.html).toBe("<p>private</p>");
+  new RootStore().resetOnSignOut();
+  expect(renderHook(() => useCommentDraft("a")).result.current.html).toBe("<p></p>");
 });
 
 it("a failed fetch of the activity does not turn a saved work item into a refused one", async () => {

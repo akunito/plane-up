@@ -17,7 +17,8 @@ export const useSaveStatus = () => {
   const status = BY_WEIGHT.find((value) => fields.title === value || fields.description === value) ?? "saved";
 
   const setStatus = useCallback(
-    (field: TField, value: TNameDescriptionLoader) => setFields((prev) => ({ ...prev, [field]: value })),
+    (field: TField, value: TNameDescriptionLoader) =>
+      setFields((prev) => (prev[field] === value ? prev : { ...prev, [field]: value })),
     []
   );
 
