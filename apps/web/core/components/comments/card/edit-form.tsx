@@ -39,6 +39,7 @@ export const CommentCardEditForm = observer(function CommentCardEditForm(props: 
   } = props;
   // refs
   const editorRef = useRef<EditorRefApi>(null);
+  const isSending = useRef(false);
   // form info
   const {
     formState: { isSubmitting },
@@ -58,9 +59,13 @@ export const CommentCardEditForm = observer(function CommentCardEditForm(props: 
   const isDisabled = isSubmitting || isEmpty || isSubmitButtonDisabled;
 
   const onEnter = async (formData: Partial<TIssueComment>) => {
-    if (isSubmitting || !comment) return;
+    // A ref: the form's own flag is only up to date after the next render, and Enter reaches two handlers
+    if (isSending.current || !comment) return;
 
-    const isUpdated = await activityOperations.updateComment(comment.id, formData);
+    isSending.current = true;
+    const isUpdated = await activityOperations
+      .updateComment(comment.id, formData)
+      .finally(() => (isSending.current = false));
     // The editor holds the only copy of what was not saved: a refused edit, or words typed while this one was on its way
     if (!isUpdated || getValues("comment_html") !== formData.comment_html) return;
 

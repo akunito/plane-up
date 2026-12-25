@@ -31,6 +31,18 @@ type TCommentCreate = {
 // services
 const fileService = new FileService();
 
+/**
+ * What was typed while the comment was on its way. When the sent part was itself changed, all of it stays: a part sent
+ * twice can be deleted, a lost one cannot be brought back.
+ */
+const getUnsentHTML = (sent: string, current: string) => {
+  if (current === sent) return "<p></p>";
+  if (current.startsWith(sent)) return current.slice(sent.length);
+  // Typed on in the last paragraph
+  const openSent = sent.endsWith("</p>") ? sent.slice(0, -4) : undefined;
+  return openSent && current.startsWith(openSent) ? `<p>${current.slice(openSent.length).trimStart()}` : current;
+};
+
 export const CommentCreate = observer(function CommentCreate(props: TCommentCreate) {
   const {
     workspaceSlug,
@@ -44,6 +56,7 @@ export const CommentCreate = observer(function CommentCreate(props: TCommentCrea
   const [uploadedAssetIds, setUploadedAssetIds] = useState<string[]>([]);
   // refs
   const editorRef = useRef<EditorRefApi>(null);
+  const isSending = useRef(false);
   // store hooks
   const workspaceStore = useWorkspace();
   // derived values
@@ -55,6 +68,7 @@ export const CommentCreate = observer(function CommentCreate(props: TCommentCrea
     watch,
     formState: { isSubmitting },
     reset,
+    getValues,
   } = useForm<Partial<TIssueComment>>({
     defaultValues: {
       comment_html: "<p></p>",
@@ -63,7 +77,9 @@ export const CommentCreate = observer(function CommentCreate(props: TCommentCrea
 
   const onSubmit = async (formData: Partial<TIssueComment>) => {
     // createComment reports its own failure and then resolves to nothing: the text stays in the editor for another try
-    const comment = await activityOperations.createComment(formData);
+    if (isSending.current) return;
+    isSending.current = true;
+    const comment = await activityOperations.createComment(formData).finally(() => (isSending.current = false));
     if (!comment?.id) return;
 
     try {
@@ -78,15 +94,17 @@ export const CommentCreate = observer(function CommentCreate(props: TCommentCrea
             asset_ids: uploadedAssetIds,
           });
         }
-        setUploadedAssetIds([]);
+        setUploadedAssetIds((prev) => prev.filter((id) => !uploadedAssetIds.includes(id)));
       }
     } catch (error) {
       console.error(error);
     } finally {
+      const unsentHTML = getUnsentHTML(formData.comment_html ?? "", getValues("comment_html") ?? "");
       reset({
-        comment_html: "<p></p>",
+        comment_html: unsentHTML,
       });
-      editorRef.current?.clearEditor();
+      if (isCommentEmpty(unsentHTML)) editorRef.current?.clearEditor();
+      else editorRef.current?.setEditorValue(unsentHTML);
     }
   };
 

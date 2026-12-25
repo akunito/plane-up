@@ -103,6 +103,29 @@ describe("a new comment", () => {
   });
 });
 
+describe("words typed while a new comment is being sent", () => {
+  const sendAndType = async (sent: string, typed: string) => {
+    const request = held<unknown>();
+    store.createComment.mockReturnValueOnce(request.promise);
+    render(<CommentCreate workspaceSlug="ws" projectId="p" entityId="i" activityOperations={operations()} />);
+    type(sent);
+    await send();
+    type(typed);
+    await act(async () => request.resolve({ id: "c" }));
+    return editor().value;
+  };
+
+  it("stay, without the part that was sent", async () => {
+    expect(await sendAndType("<p>one</p>", "<p>one two</p>")).toBe("<p>two</p>");
+  });
+  it("stay as paragraphs of their own", async () => {
+    expect(await sendAndType("<p>one</p>", "<p>one</p><p>two</p>")).toBe("<p>two</p>");
+  });
+  it("stay together with the sent part when that was changed too", async () => {
+    expect(await sendAndType("<p>one</p>", "<p>zero one</p>")).toBe("<p>zero one</p>");
+  });
+});
+
 describe("an edited comment", () => {
   const comment = { id: "c", comment_html: "<p>before</p>" } as TIssueComment;
   const setIsEditing = vi.fn();
@@ -133,6 +156,19 @@ describe("an edited comment", () => {
     await act(async () => request.reject());
     expect(setIsEditing).not.toHaveBeenCalled();
     expect(editor().value).toBe("<p>after</p>");
+  });
+
+  it("goes out once, however often Enter is pressed", async () => {
+    const request = held<unknown>();
+    store.updateComment.mockReturnValue(request.promise);
+    renderForm();
+    type("<p>after</p>");
+    await act(async () => {
+      for (let i = 0; i < 3; i++) fireEvent.keyDown(editor(), { key: "Enter" });
+    });
+    await act(async () => void fireEvent.keyDown(editor(), { key: "Enter" }));
+    expect(store.updateComment).toHaveBeenCalledTimes(1);
+    await act(async () => request.resolve({}));
   });
 
   it("closes once the server has it", async () => {
