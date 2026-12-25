@@ -79,7 +79,9 @@ export const CommentCreate = observer(function CommentCreate(props: TCommentCrea
   });
 
   const show = useCallback(
-    (html: string) => {
+    (unsent: string) => {
+      // Called by a closed box whose text was refused, while this one is sending its own
+      const html = (sentHTML.current ?? "") + unsent;
       reset({ comment_html: html });
       if (isCommentEmpty(html)) editorRef.current?.clearEditor();
       else editorRef.current?.setEditorValue(html);

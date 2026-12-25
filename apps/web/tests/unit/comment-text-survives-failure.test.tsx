@@ -158,6 +158,27 @@ describe("an unsent comment", () => {
       expect(editor().value).toBe("<p>one</p><p>two</p>");
     });
 
+    it.each([
+      ["first", [0, 1]],
+      ["last", [1, 0]],
+    ])("keeps both texts when a second one is sent too and the older is refused %s", async (_order, order) => {
+      const requests = [held<unknown>(), held<unknown>()];
+      requests.forEach(({ promise }) => store.createComment.mockReturnValueOnce(promise));
+      const { unmount } = render(composer("a"));
+      type("<p>one</p>");
+      await send();
+      unmount();
+      const again = render(composer("a"));
+      type("<p>two</p>");
+      await send();
+      for (const index of order) await act(async () => requests[index].reject());
+      const shown = editor().value;
+      expect([shown.includes("<p>one</p>"), shown.includes("<p>two</p>"), shown.length]).toEqual([true, true, 20]);
+      again.unmount();
+      render(composer("a"));
+      expect(editor().value).toBe(shown);
+    });
+
     it("keeps what was typed in between when it is refused, also when it is closed by then", async () => {
       const { request, again } = await sendAndReopen();
       type("<p>three</p>");
