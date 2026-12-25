@@ -6,8 +6,14 @@
 
 import { useState } from "react";
 
-/** `assetIds`: uploaded for this comment, and bound to it when it is sent */
-type TCommentDraft = { html: string; assetIds: string[] };
+type TCommentDraft = {
+  /** Without what is on its way to the server */
+  html: string;
+  /** Uploaded for this comment, and bound to it when it is sent */
+  assetIds: string[];
+  /** Puts a text into the box that is open now */
+  show?: (html: string) => void;
+};
 
 const drafts = new Map<string, TCommentDraft>();
 

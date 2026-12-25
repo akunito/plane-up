@@ -3,8 +3,11 @@
  * person on the device could see: its last user is forgotten and the item photos it kept are deleted. The deletion
  * may be held up by an open shopping page, or refused: the sign-out neither waits for it nor fails with it.
  */
+import { renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { IUser } from "@plane/types";
+import { useAutosave } from "@/hooks/use-autosave";
+import { useCommentDraft } from "@/hooks/use-comment-draft";
 import type { RootStore } from "@/store/root.store";
 import { UserStore } from "@/store/user";
 
@@ -92,6 +95,27 @@ describe("the main app loading its user", () => {
     expect(localStorage.getItem("plane-shopping:slug")).toBe("home");
     expect(touched).not.toHaveBeenCalled();
     expect(store.isAuthenticated).toBe(true);
+  });
+
+  it("forgets the unsaved words of another account, and not those of the same one", async () => {
+    const { store } = loading("ana");
+    await store.fetchCurrentUser();
+    const draft = () => renderHook(() => useCommentDraft("i")).result.current;
+    const queue = () => {
+      const { result } = renderHook(() =>
+        useAutosave({ id: "title:i", value: "old", report: () => {}, send: async () => ({ isSaved: false }) })
+      );
+      return result.current;
+    };
+    draft().html = "<p>private</p>";
+    queue().change({ text: "private" });
+
+    await store.fetchCurrentUser();
+    expect([draft().html, queue().unsaved?.text]).toEqual(["<p>private</p>", "private"]);
+
+    vi.spyOn(store.userService, "currentUser").mockResolvedValue({ id: "bo" } as IUser);
+    await store.fetchCurrentUser();
+    expect([draft().html, queue().unsaved]).toEqual(["<p></p>", undefined]);
   });
 
   it("forgets them also when the requests that follow the user's fail", async () => {

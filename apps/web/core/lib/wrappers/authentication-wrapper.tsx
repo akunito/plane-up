@@ -5,6 +5,7 @@
  */
 
 import type { ReactNode } from "react";
+import { Fragment } from "react";
 import { observer } from "mobx-react";
 import { useSearchParams, usePathname } from "next/navigation";
 import useSWR from "swr";
@@ -177,7 +178,9 @@ export const AuthenticationWrapper = observer(function AuthenticationWrapper(pro
 
   if (pageType === EPageTypes.AUTHENTICATED) {
     if (currentUser?.id) {
-      if (currentUserProfile && currentUserProfile?.id && isUserOnboard) return <>{children}</>;
+      // Keyed, so that the texts on the page do not go on under another account
+      if (currentUserProfile && currentUserProfile?.id && isUserOnboard)
+        return <Fragment key={currentUser.id}>{children}</Fragment>;
       else {
         router.push(`/onboarding`);
         return <></>;

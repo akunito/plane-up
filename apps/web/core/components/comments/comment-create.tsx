@@ -4,7 +4,7 @@
  * See the LICENSE file for details.
  */
 
-import { useRef } from "react";
+import { useCallback, useEffect, useRef } from "react";
 import { observer } from "mobx-react";
 import { useForm, Controller } from "react-hook-form";
 // plane imports
@@ -58,7 +58,8 @@ export const CommentCreate = observer(function CommentCreate(props: TCommentCrea
   const draft = useCommentDraft(entityId);
   // refs
   const editorRef = useRef<EditorRefApi>(null);
-  const isSending = useRef(false);
+  /** On its way to the server */
+  const sentHTML = useRef<string>();
   // store hooks
   const workspaceStore = useWorkspace();
   // derived values
@@ -70,19 +71,45 @@ export const CommentCreate = observer(function CommentCreate(props: TCommentCrea
     watch,
     formState: { isSubmitting },
     reset,
+    getValues,
   } = useForm<Partial<TIssueComment>>({
     defaultValues: {
       comment_html: draft.html,
     },
   });
 
+  const show = useCallback(
+    (html: string) => {
+      reset({ comment_html: html });
+      if (isCommentEmpty(html)) editorRef.current?.clearEditor();
+      else editorRef.current?.setEditorValue(html);
+    },
+    [reset]
+  );
+  useEffect(() => {
+    draft.show = show;
+    return () => {
+      if (draft.show === show) draft.show = undefined;
+    };
+  }, [draft, show]);
+
   const onSubmit = async (formData: Partial<TIssueComment>) => {
     // createComment reports its own failure and then resolves to nothing: the text stays in the editor for another try
-    if (isSending.current) return;
-    isSending.current = true;
+    if (sentHTML.current !== undefined) return;
+    const sent = formData.comment_html ?? "";
+    sentHTML.current = sent;
+    // The item may be closed and opened again meanwhile: its new box must not offer the same text once more
+    draft.html = "<p></p>";
     const assetIds = [...draft.assetIds];
-    const comment = await activityOperations.createComment(formData).finally(() => (isSending.current = false));
-    if (!comment?.id) return;
+    const comment = await activityOperations.createComment(formData).catch(() => undefined);
+    if (!comment?.id) {
+      sentHTML.current = undefined;
+      const current = getValues("comment_html") ?? "";
+      const isTypedElsewhere = draft.html !== getUnsentHTML(sent, current);
+      draft.html = isTypedElsewhere ? sent + (isCommentEmpty(draft.html) ? "" : draft.html) : current;
+      if (draft.show !== show) draft.show?.(draft.html);
+      return;
+    }
 
     try {
       onSubmitCallback?.(comment.id);
@@ -101,13 +128,8 @@ export const CommentCreate = observer(function CommentCreate(props: TCommentCrea
     } catch (error) {
       console.error(error);
     } finally {
-      const unsentHTML = getUnsentHTML(formData.comment_html ?? "", draft.html);
-      draft.html = unsentHTML;
-      reset({
-        comment_html: unsentHTML,
-      });
-      if (isCommentEmpty(unsentHTML)) editorRef.current?.clearEditor();
-      else editorRef.current?.setEditorValue(unsentHTML);
+      sentHTML.current = undefined;
+      show(getUnsentHTML(sent, getValues("comment_html") ?? ""));
     }
   };
 
@@ -155,7 +177,8 @@ export const CommentCreate = observer(function CommentCreate(props: TCommentCrea
                 initialValue={value ?? "<p></p>"}
                 containerClassName="min-h-min"
                 onChange={(_comment_json, comment_html) => {
-                  draft.html = comment_html;
+                  draft.html =
+                    sentHTML.current === undefined ? comment_html : getUnsentHTML(sentHTML.current, comment_html);
                   onChange(comment_html);
                 }}
                 accessSpecifier={accessValue ?? EIssueCommentAccessSpecifier.INTERNAL}

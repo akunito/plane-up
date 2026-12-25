@@ -227,6 +227,24 @@ describe("the workspace shell does not call a dropped connection a logout (L1-25
     expect(screen.queryByText(CONNECTION_MESSAGE)).toBeNull();
   });
 
+  it("another account does not take over the open texts of the one before, a refreshed one keeps them", () => {
+    const shell = () => (
+      <AuthenticationWrapper pageType={EPageTypes.AUTHENTICATED}>
+        <textarea data-testid="text" key="same" />
+      </AuthenticationWrapper>
+    );
+    user.profile = { id: "p1", is_onboarded: true };
+    user.data = { id: "u1" };
+    const { rerender } = render(shell());
+    const box = screen.getByTestId("text");
+    user.data = { id: "u1" };
+    rerender(shell());
+    expect(screen.getByTestId("text")).toBe(box);
+    user.data = { id: "u2" };
+    rerender(shell());
+    expect(screen.getByTestId("text")).not.toBe(box);
+  });
+
   it("covers onboarding and set-password too, which redirect on the same condition", () => {
     for (const pageType of [EPageTypes.ONBOARDING, EPageTypes.SET_PASSWORD]) {
       swr.byKey.USER_INFORMATION = { error: asThrownBy.response(networkError()) };
@@ -476,7 +494,7 @@ describe("a project view that is loaded survives a failed refetch (L1-25)", () =
       />
     );
 
-  it("the refetch failed but the view is in the store -> the view, NOT \"does not exist\"", () => {
+  it('the refetch failed but the view is in the store -> the view, NOT "does not exist"', () => {
     projectView.view = { id: "v1", name: "QA Board" };
     swr.byKey[SWR_KEY] = { error: { status: 0, isRequestFailure: true } };
 

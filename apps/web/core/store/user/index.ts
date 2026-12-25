@@ -13,6 +13,8 @@ import type { IUser, TUserPermissions } from "@plane/types";
 import type { RootStore } from "@/store/root.store";
 import type { IUserPermissionStore } from "@/store/user/base-permissions.store";
 import { UserPermissionStore } from "@/store/user/base-permissions.store";
+import { clearAutosave } from "@/hooks/use-autosave";
+import { clearCommentDrafts } from "@/hooks/use-comment-draft";
 // services
 import { AuthService } from "@/services/auth.service";
 import { UserService } from "@/services/user.service";
@@ -133,6 +135,11 @@ export class UserStore implements IUserStore {
       const user = await this.userService.currentUser();
       if (user && user?.id) {
         forgetOtherShoppingUser(user.id);
+        // Signed in as somebody else in another tab
+        if (this.data?.id && this.data.id !== user.id) {
+          clearAutosave();
+          clearCommentDrafts();
+        }
         await Promise.all([
           this.userProfile.fetchUserProfile(),
           this.userSettings.fetchCurrentUserSettings(),

@@ -132,19 +132,40 @@ describe("an unsent comment", () => {
     expect(editor().value).toBe("<p></p>");
   });
 
-  it("does not come back once it was sent after its item was closed, and leaves what was typed since", async () => {
-    const request = held<unknown>();
-    store.createComment.mockReturnValueOnce(request.promise);
-    const { unmount } = render(composer("a"));
-    type("<p>one</p>");
-    await send();
-    unmount();
-    const again = render(composer("a"));
-    type("<p>one</p><p>two</p>");
-    await act(async () => request.resolve({ id: "c" }));
-    again.unmount();
-    render(composer("a"));
-    expect(editor().value).toBe("<p>two</p>");
+  describe("closed while it is being sent and opened again", () => {
+    const sendAndReopen = async () => {
+      const request = held<unknown>();
+      store.createComment.mockReturnValueOnce(request.promise);
+      const { unmount } = render(composer("a"));
+      type("<p>one</p>");
+      await send();
+      type("<p>one</p><p>two</p>");
+      unmount();
+      return { request, again: render(composer("a")) };
+    };
+
+    it("shows only what is not on its way, so that nothing is sent twice", async () => {
+      const { request } = await sendAndReopen();
+      expect(editor().value).toBe("<p>two</p>");
+      type("<p>two</p><p>three</p>");
+      await act(async () => request.resolve({ id: "c" }));
+      expect(editor().value).toBe("<p>two</p><p>three</p>");
+    });
+
+    it("shows all of it when it is refused", async () => {
+      const { request } = await sendAndReopen();
+      await act(async () => request.reject());
+      expect(editor().value).toBe("<p>one</p><p>two</p>");
+    });
+
+    it("keeps what was typed in between when it is refused, also when it is closed by then", async () => {
+      const { request, again } = await sendAndReopen();
+      type("<p>three</p>");
+      again.unmount();
+      await act(async () => request.reject());
+      render(composer("a"));
+      expect(editor().value).toBe("<p>one</p><p>three</p>");
+    });
   });
 });
 
