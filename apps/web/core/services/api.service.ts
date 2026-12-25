@@ -7,12 +7,20 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import type { AxiosInstance, AxiosRequestConfig } from "axios";
 import { create, isCancel } from "axios";
+import { isLeaving } from "@/hooks/use-autosave";
 
 /**
  * For saving a work item (ms). The next autosave waits for this one, so a request that a lost connection leaves open
  * would hold back every later text. Aborting it does not take back what the server has already read.
  */
-export const SAVE_TIMEOUT = 30_000;
+const SAVE_TIMEOUT = 30_000;
+/** Browsers refuse more than 64 KB in all requests that outlive their page */
+const KEEPALIVE_LIMIT = 60_000;
+
+export const saveConfig = (data: object): AxiosRequestConfig =>
+  isLeaving && new Blob([JSON.stringify(data)]).size < KEEPALIVE_LIMIT
+    ? { adapter: "fetch", fetchOptions: { keepalive: true } }
+    : { timeout: SAVE_TIMEOUT };
 
 /** The body of a refused save with its status, which decides whether the autosave tries again */
 export const saveError = (error: any) => {

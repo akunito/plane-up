@@ -19,7 +19,7 @@ import type {
   TIssueSubIssues,
 } from "@plane/types";
 // services
-import { APIService, SAVE_TIMEOUT, saveError } from "@/services/api.service";
+import { APIService, saveConfig, saveError } from "@/services/api.service";
 
 export class IssueService extends APIService {
   private serviceType: TIssueServiceType;
@@ -224,9 +224,11 @@ export class IssueService extends APIService {
   }
 
   async patchIssue(workspaceSlug: string, projectId: string, issueId: string, data: Partial<TIssue>): Promise<any> {
-    return this.patch(`/api/workspaces/${workspaceSlug}/projects/${projectId}/${this.serviceType}/${issueId}/`, data, {
-      timeout: SAVE_TIMEOUT,
-    })
+    return this.patch(
+      `/api/workspaces/${workspaceSlug}/projects/${projectId}/${this.serviceType}/${issueId}/`,
+      data,
+      saveConfig(data)
+    )
       .then((response) => response?.data)
       .catch((error) => {
         throw saveError(error);

@@ -1,7 +1,7 @@
 /**
  * APLANE-107 — one status for title and description, kept per item, and what decides whether a save worked.
  */
-import { act, render, screen } from "@testing-library/react";
+import { act, render, renderHook, screen } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { TNameDescriptionLoader } from "@plane/types";
 
@@ -40,6 +40,7 @@ vi.mock("@/hooks/use-window-size", () => ({ default: () => [1000, 800] }));
 import { IssueMainContent } from "@/components/issues/issue-detail/main-content";
 // First, because the stores import each other and only load from here
 import "@/lib/store-context";
+import { clearAutosave, useAutosave } from "@/hooks/use-autosave";
 import { saveError } from "@/services/api.service";
 import { InboxIssueService } from "@/services/inbox/inbox-issue.service";
 import { IssueService } from "@/services/issue/issue.service";
@@ -117,6 +118,54 @@ it.each([
   [{ status: 502, data: "<html>" }, { status: 502 }],
 ])("a refused save keeps the status of its response", (response, thrown) => {
   expect(saveError({ response })).toEqual(thrown);
+});
+
+describe("a save on leaving the page", () => {
+  const leaveWith = async (text: string) => {
+    const fetch = vi.fn((_request: Request, _init?: RequestInit) => new Promise<Response>(() => {}));
+    vi.stubGlobal("fetch", fetch);
+    const service = new IssueService();
+    // Node's Request takes no relative URL
+    service["axiosInstance"].defaults.baseURL = "http://localhost";
+    const send = vi.spyOn(XMLHttpRequest.prototype, "send").mockImplementation(() => {});
+    const { result, unmount } = renderHook(() =>
+      useAutosave({
+        id: "title:a",
+        value: "Old",
+        report: () => {},
+        send: async ({ text: name }) => {
+          await service.patchIssue("ws", "p", "a", { name });
+          return { isSaved: true };
+        },
+      })
+    );
+    result.current.change({ text });
+    window.dispatchEvent(new Event("pagehide"));
+    // axios takes some turns of the microtask queue only: no timer runs any more on a page that goes
+    for (let i = 0; i < 50; i++) await Promise.resolve();
+    window.dispatchEvent(new Event("pageshow"));
+    clearAutosave();
+    unmount();
+    vi.unstubAllGlobals();
+    return { fetch, send };
+  };
+
+  it("goes on without the page", async () => {
+    const { fetch, send } = await leaveWith("New");
+    expect(send).not.toHaveBeenCalled();
+    expect(fetch).toHaveBeenCalledTimes(1);
+    const [request, init] = fetch.mock.calls[0];
+    expect(init?.keepalive ?? request.keepalive).toBe(true);
+    expect([request.method, request.credentials]).toEqual(["PATCH", "include"]);
+    expect(new URL(request.url).pathname).toBe("/api/workspaces/ws/projects/p/issues/a/");
+    expect(await request.json()).toEqual({ name: "New" });
+  });
+
+  it("is an ordinary one when the browser would refuse its size", async () => {
+    const { fetch, send } = await leaveWith("ł".repeat(40_000));
+    expect(fetch).not.toHaveBeenCalled();
+    expect(send).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe("a save that never gets an answer", () => {

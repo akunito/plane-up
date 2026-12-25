@@ -330,6 +330,7 @@ describe("description autosave", () => {
 
   it.each([
     [400, 1],
+    [401, 2],
     [403, 1],
     [404, 1],
     [408, 2],
@@ -355,6 +356,26 @@ describe("description autosave", () => {
     await wait();
     expect(sent()).toEqual(["one", "one two"]);
     expect(requests[1].isRetry).toBe(false);
+  });
+
+  it("leaving the page sends what is unsaved at once, also during a save, and no refused or saved text", async () => {
+    const leave = () => act(async () => void window.dispatchEvent(new Event("pagehide")));
+    open();
+    await leave();
+    expect(sent()).toEqual([]);
+    type("one");
+    await wait();
+    type("one two");
+    await leave();
+    expect(sent()).toEqual(["one", "one two"]);
+
+    // Back from the browser's page cache, the queue goes on as before
+    window.dispatchEvent(new Event("pageshow"));
+    await requests[0].ok();
+    await wait();
+    await requests[2].fail(403);
+    await leave();
+    expect(sent()).toEqual(["one", "one two", "one two"]);
   });
 
   it("signing out forgets what was not saved", async () => {

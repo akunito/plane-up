@@ -19,8 +19,8 @@ export type TAutosaveEdit = {
 
 type TReport = (status: TNameDescriptionLoader) => void;
 
-/** The server will refuse the same request again. Not so a timeout (408) or too many requests (429). */
-const isFinal = (status = 0) => status >= 400 && status < 500 && status !== 408 && status !== 429;
+/** The server will refuse the same request again. Not so without a session, after a timeout or after too many requests. */
+const isFinal = (status = 0) => status >= 400 && status < 500 && ![401, 408, 429].includes(status);
 
 /**
  * The unsaved text of one field of one item. It lives outside the components: an item can be closed while a save runs
@@ -126,7 +126,21 @@ const retryRefused = () => {
   for (const queue of queues.values()) if (queue.refusal) void queue.save();
 };
 
+/** Saves sent now have to outlive the page. Until it comes back from the page cache: the stores send some turns later. */
+export let isLeaving = false;
+
+const sendAndLeave = () => {
+  isLeaving = true;
+  // Past the queue, which waits for a running save: that one ends with the page. If the page comes back, it goes on.
+  for (const queue of queues.values())
+    if (queue.unsaved && queue.refusal !== "final") void queue.send(queue.unsaved, true).catch(() => {});
+};
+
 if (typeof window !== "undefined") {
+  window.addEventListener("pagehide", sendAndLeave);
+  window.addEventListener("pageshow", () => {
+    isLeaving = false;
+  });
   window.addEventListener("online", retryRefused);
   document.addEventListener("visibilitychange", retryRefused);
   // Also for an item that is closed by now
