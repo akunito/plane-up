@@ -59,18 +59,19 @@ export const CommentCardEditForm = observer(function CommentCardEditForm(props: 
   const isDisabled = isSubmitting || isEmpty || isSubmitButtonDisabled;
 
   const onEnter = async (formData: Partial<TIssueComment>) => {
-    // A ref: the form's own flag is only up to date after the next render, and Enter reaches two handlers
-    if (isSending.current || !comment) return;
-
-    isSending.current = true;
-    const isUpdated = await activityOperations
-      .updateComment(comment.id, formData)
-      .finally(() => (isSending.current = false));
+    const isUpdated = await activityOperations.updateComment(comment.id, formData);
     // The editor holds the only copy of what was not saved: a refused edit, or words typed while this one was on its way
     if (!isUpdated || getValues("comment_html") !== formData.comment_html) return;
 
     readOnlyEditorRef?.setEditorValue(formData?.comment_html ?? "<p></p>");
     setIsEditing(false);
+  };
+
+  // A second submit would end the form's own flag, which holds Cancel, while the first one still runs
+  const submit = (e: Parameters<ReturnType<typeof handleSubmit>>[0]) => {
+    if (isSending.current) return;
+    isSending.current = true;
+    void handleSubmit(onEnter)(e).finally(() => (isSending.current = false));
   };
 
   useEffect(() => {
@@ -83,7 +84,7 @@ export const CommentCardEditForm = observer(function CommentCardEditForm(props: 
     <form className="flex flex-col gap-2">
       <div
         onKeyDown={(e) => {
-          if (e.key === "Enter" && !e.shiftKey && !e.ctrlKey && !e.metaKey && !isEmpty) handleSubmit(onEnter)(e);
+          if (e.key === "Enter" && !e.shiftKey && !e.ctrlKey && !e.metaKey && !isEmpty) submit(e);
         }}
       >
         <LiteTextEditor
@@ -96,9 +97,7 @@ export const CommentCardEditForm = observer(function CommentCardEditForm(props: 
           value={null}
           onChange={(_comment_json, comment_html) => setValue("comment_html", comment_html)}
           onEnterKeyPress={(e) => {
-            if (!isEmpty && !isSubmitting) {
-              handleSubmit(onEnter)(e);
-            }
+            if (!isEmpty) submit(e);
           }}
           showSubmitButton={false}
           uploadFile={async (blockId, file) => {
@@ -120,7 +119,7 @@ export const CommentCardEditForm = observer(function CommentCardEditForm(props: 
         {!isEmpty && (
           <button
             type="button"
-            onClick={handleSubmit(onEnter)}
+            onClick={submit}
             disabled={isDisabled}
             className={cn(
               "group grid size-7 place-items-center rounded-lg border border-success-subtle bg-success-subtle shadow-raised-100 duration-300",

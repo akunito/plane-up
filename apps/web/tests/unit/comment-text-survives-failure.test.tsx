@@ -118,6 +118,9 @@ describe("words typed while a new comment is being sent", () => {
   it("stay, without the part that was sent", async () => {
     expect(await sendAndType("<p>one</p>", "<p>one two</p>")).toBe("<p>two</p>");
   });
+  it("stay with the whole word when they only made it longer", async () => {
+    expect(await sendAndType("<p>buy milk</p>", "<p>buy milkshake</p>")).toBe("<p>buy milkshake</p>");
+  });
   it("stay as paragraphs of their own", async () => {
     expect(await sendAndType("<p>one</p>", "<p>one</p><p>two</p>")).toBe("<p>two</p>");
   });
@@ -168,6 +171,8 @@ describe("an edited comment", () => {
     });
     await act(async () => void fireEvent.keyDown(editor(), { key: "Enter" }));
     expect(store.updateComment).toHaveBeenCalledTimes(1);
+    // Cancel, the last one: it would close the editor over a request that may still fail
+    expect(screen.getAllByRole<HTMLButtonElement>("button").at(-1)?.disabled).toBe(true);
     await act(async () => request.resolve({}));
   });
 

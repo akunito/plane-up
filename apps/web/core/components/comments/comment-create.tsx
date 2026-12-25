@@ -38,9 +38,10 @@ const fileService = new FileService();
 const getUnsentHTML = (sent: string, current: string) => {
   if (current === sent) return "<p></p>";
   if (current.startsWith(sent)) return current.slice(sent.length);
-  // Typed on in the last paragraph
+  // Typed on in the last paragraph. Only after a space: "milk" and "milkshake" is another word, not a longer text.
   const openSent = sent.endsWith("</p>") ? sent.slice(0, -4) : undefined;
-  return openSent && current.startsWith(openSent) ? `<p>${current.slice(openSent.length).trimStart()}` : current;
+  const rest = openSent && current.startsWith(openSent) ? current.slice(openSent.length) : "";
+  return /^\s/.test(rest) ? `<p>${rest.trimStart()}` : current;
 };
 
 export const CommentCreate = observer(function CommentCreate(props: TCommentCreate) {
