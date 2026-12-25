@@ -72,6 +72,9 @@ def get_removed_mentions(requested_instance, current_instance):
 
     # extract mentions from both the instance of data
     mentions_older = extract_mentions(current_instance)
+    # A request without a description leaves its mentions alone
+    if not mentions_older or "description_html" not in json.loads(requested_instance or "{}"):
+        return []
     mentions_newer = extract_mentions(requested_instance)
 
     # Getting Set Difference from mentions_newer

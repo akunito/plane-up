@@ -14,12 +14,14 @@ from rest_framework import status
 from rest_framework.test import APIClient
 
 from plane.bgtasks.copy_s3_object import copy_s3_objects_of_description_and_assets
+from plane.celery import app as celery_app
 from plane.db.models import (
     APIToken,
     DeployBoard,
     Intake,
     IntakeIssue,
     Issue,
+    IssueMention,
     Page,
     Project,
     ProjectMember,
@@ -167,6 +169,21 @@ class TestWorkItem:
         row = assert_kept(issue)
         assert (row.state_id, row.completed_at) == (todo.id, None)
 
+    @pytest.mark.parametrize("sent, other", [("Todo", "Done"), ("Done", "Todo")])
+    def test_a_state_sent_again_brings_its_completed_at(self, session_client, project, issue, sent, other):
+        """The state is written although this request does not change it, so completed_at has to follow."""
+        sent, other = (State.objects.get(project=project, name=name) for name in (sent, other))
+        url = app_url(project, f"issues/{issue.id}/")
+        session_client.patch(url, {"state_id": str(sent.id)}, format="json")
+
+        is_other_done = other.group == "completed"
+        with OtherSave(Issue, {"state": other, "completed_at": timezone.now() if is_other_done else None}):
+            session_client.patch(url, {"state_id": str(sent.id)}, format="json")
+
+        row = Issue.objects.get(pk=issue.pk)
+        assert row.state_id == sent.id
+        assert (row.completed_at is not None) == (sent.group == "completed")
+
     def test_a_work_item_without_state_still_gets_the_default(self, session_client, project, issue):
         Issue.objects.filter(pk=issue.pk).update(state=None)
         session_client.patch(
@@ -236,6 +253,29 @@ class TestIntake:
         row = assert_kept(issue)
         # A guest still changes nothing but the name and the text
         assert (row.name, row.priority) == ("Renamed", "none")
+
+    @pytest.mark.parametrize("body, is_kept", [({"name": "Renamed"}, True), ({"description_html": "<p>hi</p>"}, False)])
+    def test_only_a_new_text_removes_mentions(
+        self, session_client, project, issue, intake_issue, create_user, body, is_kept
+    ):
+        guest = UserFactory()
+        WorkspaceMember.objects.create(workspace=project.workspace, member=guest, role=5)
+        ProjectMember.objects.create(project=project, member=guest, workspace=project.workspace, role=5)
+        mention = f'<mention-component entity_name="user_mention" entity_identifier="{create_user.id}"/>'
+        Issue.objects.filter(pk=issue.pk).update(description_html=f"<p>hi {mention}</p>", created_by=guest)
+        IssueMention.objects.create(issue=issue, mention=create_user, project=project, workspace=project.workspace)
+        IntakeIssue.objects.filter(pk=intake_issue.pk).update(created_by=guest)
+        client = APIClient()
+        client.force_authenticate(user=guest)
+        eager = celery_app.conf.task_always_eager
+        celery_app.conf.task_always_eager = True
+        try:
+            response = client.patch(app_url(project, f"intake-issues/{issue.id}/"), {"issue": body}, format="json")
+        finally:
+            celery_app.conf.task_always_eager = eager
+
+        assert response.status_code == status.HTTP_200_OK, response.data
+        assert IssueMention.objects.filter(issue=issue).exists() == is_kept
 
     def test_the_public_board_rename_does_not_send_the_old_text(self, session_client, project, issue, intake_issue):
         board = DeployBoard.objects.create(

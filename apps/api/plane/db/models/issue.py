@@ -250,15 +250,13 @@ class Issue(ChangeTrackerMixin, ProjectBaseModel):
         """Update completed_at when state changes. Returns kwargs."""
         if not self.state:
             return kwargs
-        if not self._state.adding and not self.has_changed("state_id"):
+        update_fields = kwargs.get("update_fields")
+        if self._state.adding or self.has_changed("state_id"):
+            self.completed_at = timezone.now() if self.state.group == StateGroup.COMPLETED.value else None
+        elif update_fields is None or not {"state", "state_id"} & set(update_fields):
             return kwargs
 
-        if self.state.group == StateGroup.COMPLETED.value:
-            self.completed_at = timezone.now()
-        else:
-            self.completed_at = None
-
-        update_fields = kwargs.get("update_fields")
+        # Also when the state is written unchanged: another request may have changed both since this one read them
         if update_fields is not None:
             kwargs["update_fields"] = list(set(update_fields) | {"completed_at"})
         return kwargs

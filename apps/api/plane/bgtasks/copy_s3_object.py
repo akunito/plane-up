@@ -60,7 +60,8 @@ def replace_asset_ids(html, tag, duplicated_assets):
 def update_description(entity, duplicated_assets, tag):
     updated_html = replace_asset_ids(entity.description_html, tag, duplicated_assets)
     entity.description_html = updated_html
-    # Only these fields: the copy may have been edited since it was read. updated_by stays, a worker has no user.
+    # Only these fields: what else was changed since the read stays, but a newer description is still overwritten.
+    # updated_by stays, a worker has no user.
     entity.save(update_fields=["description_html", "updated_at"])
     return updated_html
 
