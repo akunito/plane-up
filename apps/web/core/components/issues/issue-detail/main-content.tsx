@@ -58,7 +58,7 @@ export const IssueMainContent = observer(function IssueMainContent(props: Props)
     issue: { getIssueById },
     peekIssue,
   } = useIssueDetail();
-  const { setShowAlert } = useReloadConfirmations(isSubmitting === "submitting");
+  const { setShowAlert } = useReloadConfirmations(isSubmitting === "submitting" || isSubmitting === "failed");
   // derived values
   const issue = issueId ? getIssueById(issueId) : undefined;
 
@@ -118,10 +118,11 @@ export const IssueMainContent = observer(function IssueMainContent(props: Props)
           key={issue.id}
           onSubmit={async (value, isMigrationUpdate) => {
             if (!issue.id || !issue.project_id) return;
-            await issueOperations.update(workspaceSlug, issue.project_id, issue.id, {
+            const isUpdated = await issueOperations.update(workspaceSlug, issue.project_id, issue.id, {
               description_html: value.description_html,
               ...(isMigrationUpdate ? { skip_activity: "true" } : {}),
             });
+            if (!isUpdated) throw new Error("The description was not saved");
           }}
           projectId={issue.project_id}
           setIsSubmitting={(value) => setIsSubmitting(value)}

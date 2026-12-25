@@ -76,20 +76,18 @@ export const IssuePeekOverview = observer(function IssuePeekOverview(props: IWor
         }
       },
       update: async (workspaceSlug: string, projectId: string, issueId: string, data: Partial<TIssue>) => {
-        if (issues?.updateIssue) {
-          await issues
-            .updateIssue(workspaceSlug, projectId, issueId, data)
-            .then(async () => {
-              fetchActivities(workspaceSlug, projectId, issueId);
-              return;
-            })
-            .catch((_error) => {
-              setToast({
-                title: t("toast.error"),
-                type: TOAST_TYPE.ERROR,
-                message: t("entity.update.failed", { entity: t("issue.label", { count: 1 }) }),
-              });
-            });
+        if (!issues?.updateIssue) return false;
+        try {
+          await issues.updateIssue(workspaceSlug, projectId, issueId, data);
+          void fetchActivities(workspaceSlug, projectId, issueId);
+          return true;
+        } catch (_error) {
+          setToast({
+            title: t("toast.error"),
+            type: TOAST_TYPE.ERROR,
+            message: t("entity.update.failed", { entity: t("issue.label", { count: 1 }) }),
+          });
+          return false;
         }
       },
       remove: async (workspaceSlug: string, projectId: string, issueId: string) => {

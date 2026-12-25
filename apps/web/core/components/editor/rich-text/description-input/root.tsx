@@ -7,7 +7,6 @@
 import { useCallback, useEffect, useState, useRef } from "react";
 import { debounce } from "lodash-es";
 import { observer } from "mobx-react";
-import { Controller, useForm } from "react-hook-form";
 // plane imports
 import type { EditorRefApi, TExtensions } from "@plane/editor";
 import { useTranslation } from "@plane/i18n";
@@ -25,10 +24,9 @@ import { DescriptionInputLoader } from "./loader";
 // services init
 const workspaceService = new WorkspaceService();
 
-type TFormData = {
-  id: string;
+type TDescriptionEdit = {
   description_html: string;
-  description_json?: object;
+  description_json: object | undefined;
   isMigrationUpdate: boolean;
 };
 
@@ -66,7 +64,7 @@ type Props = {
    */
   key: string;
   /**
-   * @description Submit handler, the actual function which will be called when the form is submitted
+   * @description Submit handler, saves the description. It must reject when the save failed: resolving means "saved"
    */
   onSubmit: (
     value: {
@@ -123,15 +121,20 @@ export const DescriptionInput = observer(function DescriptionInput(props: Props)
     workspaceSlug,
   } = props;
   // states
-  const [localDescription, setLocalDescription] = useState<TFormData>({
-    id: entityId,
-    description_html: initialValue?.trim() ?? "",
-    isMigrationUpdate: false,
-  });
-  // ref to track if there are unsaved changes
-  const hasUnsavedChanges = useRef(false);
+  const [localDescription, setLocalDescription] = useState(initialValue?.trim() ?? "");
+  // The newest edit that the server has not confirmed, null when there is none. Each edit is a new object, so a save
+  // that ends knows whether it carried the newest one.
+  const unsavedEdit = useRef<TDescriptionEdit | null>(null);
+  const isSaving = useRef(false);
+  const isSaveRequested = useRef(false);
   // ref to track last saved content (to skip onChange when content hasn't actually changed)
   const lastSavedContent = useRef(initialValue?.trim() === "" ? "<p></p>" : (initialValue ?? "<p></p>"));
+  const lastEntityId = useRef(entityId);
+  // The debounced save and the one on unmount outlive the render that made them
+  const handlers = useRef({ onSubmit, setIsSubmitting });
+  useEffect(() => {
+    handlers.current = { onSubmit, setIsSubmitting };
+  });
   // store hooks
   const { getWorkspaceBySlug } = useWorkspace();
   const { uploadEditorAsset, duplicateEditorAsset } = useEditorAsset();
@@ -139,159 +142,135 @@ export const DescriptionInput = observer(function DescriptionInput(props: Props)
   const workspaceDetails = getWorkspaceBySlug(workspaceSlug);
   // translation
   const { t } = useTranslation();
-  // form info
-  const { handleSubmit, reset, control, setValue } = useForm<TFormData>({
-    defaultValues: {
-      id: entityId,
-      description_html: initialValue?.trim() ?? "",
-      isMigrationUpdate: false,
-    },
-  });
 
-  // submit handler
-  const handleDescriptionFormSubmit = useCallback(
-    async (formData: TFormData) => {
-      await onSubmit(
-        {
-          description_html: formData.description_html,
-          description_json: formData.description_json,
-        },
-        formData.isMigrationUpdate
-      );
-      // Update lastSavedContent after successful save
-      lastSavedContent.current = formData.description_html;
-    },
-    [onSubmit]
-  );
+  // One request at a time: an older text that arrives after a newer one would replace it on the server
+  const saveDescription = useCallback(async () => {
+    isSaveRequested.current = true;
+    if (isSaving.current) return;
+    isSaving.current = true;
 
-  // reset form values
+    while (isSaveRequested.current) {
+      isSaveRequested.current = false;
+      const edit = unsavedEdit.current;
+      if (!edit) break;
+
+      let isSaved = false;
+      try {
+        await handlers.current.onSubmit(
+          { description_html: edit.description_html, description_json: edit.description_json },
+          edit.isMigrationUpdate
+        );
+        isSaved = true;
+        lastSavedContent.current = edit.description_html;
+        setLocalDescription(edit.description_html);
+      } catch (error) {
+        console.error("Failed to save description:", error);
+      }
+
+      // Newer text exists: it has its own save coming, which will report
+      if (unsavedEdit.current !== edit) continue;
+      if (isSaved) unsavedEdit.current = null;
+      handlers.current.setIsSubmitting(isSaved ? "submitted" : "failed");
+    }
+
+    isSaving.current = false;
+  }, []);
+
+  // take over a new value from outside
   useEffect(() => {
     if (!entityId) return;
+    // The store changes the value while a save runs, and puts the old one back when it fails: neither may drop an edit
+    if (unsavedEdit.current && lastEntityId.current === entityId) return;
+    lastEntityId.current = entityId;
+    unsavedEdit.current = null;
     const normalizedValue = initialValue?.trim() === "" ? "<p></p>" : (initialValue ?? "<p></p>");
-    // Update last saved content when entity/initialValue changes
     lastSavedContent.current = normalizedValue;
-    reset({
-      id: entityId,
-      description_html: normalizedValue,
-      isMigrationUpdate: false,
-    });
-    setLocalDescription({
-      id: entityId,
-      description_html: normalizedValue,
-      isMigrationUpdate: false,
-    });
-    // Reset unsaved changes flag when form is reset
-    hasUnsavedChanges.current = false;
-  }, [entityId, initialValue, reset]);
+    setLocalDescription(normalizedValue);
+  }, [entityId, initialValue]);
 
-  // ADDING handleDescriptionFormSubmit TO DEPENDENCY ARRAY PRODUCES ADVERSE EFFECTS
-  // TODO: Verify the exhaustive-deps warning
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  const debouncedFormSave = useCallback(
-    debounce(async () => {
-      handleSubmit(handleDescriptionFormSubmit)()
-        .catch((error) => console.error(`Failed to save description for ${entityId}:`, error))
-        .finally(() => {
-          setIsSubmitting("submitted");
-          hasUnsavedChanges.current = false;
-        });
-    }, 1500),
-    [entityId, handleSubmit]
-  );
+  const debouncedSave = useCallback(debounce(saveDescription, 1500), [saveDescription]);
 
-  // Save on unmount if there are unsaved changes
+  // On unmount save what is unsaved. During a running save this asks for one more round, which sends the newer text, or
+  // the same one again if it was refused.
   useEffect(
     () => () => {
-      debouncedFormSave.cancel();
-
-      if (hasUnsavedChanges.current) {
-        handleSubmit(handleDescriptionFormSubmit)()
-          .catch((error) => {
-            console.error("Failed to save description on unmount:", error);
-          })
-          .finally(() => {
-            setIsSubmitting("submitted");
-            hasUnsavedChanges.current = false;
-          });
-      }
+      debouncedSave.cancel();
+      if (unsavedEdit.current) void saveDescription();
     },
-    // since we don't want to save on unmount if there are no unsaved changes, no deps are needed
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    []
+    [debouncedSave, saveDescription]
   );
 
   if (!workspaceDetails) return null;
 
-  if (!localDescription.description_html) return <DescriptionInputLoader />;
+  if (!localDescription) return <DescriptionInputLoader />;
 
   return (
-    <Controller
-      name="description_html"
-      control={control}
-      render={({ field: { onChange } }) => (
-        <RichTextEditor
-          key={entityId}
-          editable={!disabled}
-          ref={editorRef}
-          id={entityId}
-          issueSequenceId={issueSequenceId}
-          disabledExtensions={disabledExtensions}
-          initialValue={localDescription.description_html ?? "<p></p>"}
-          value={swrDescription ?? null}
-          workspaceSlug={workspaceSlug}
-          workspaceId={workspaceDetails.id}
-          projectId={projectId}
-          dragDropEnabled
-          onChange={(description_json, description_html, options) => {
-            if (description_html === lastSavedContent.current) return;
-            setIsSubmitting("submitting");
-            onChange(description_html);
-            setValue("isMigrationUpdate", !!options?.isMigrationUpdate);
-            setValue("description_json", description_json);
-            hasUnsavedChanges.current = true;
-            debouncedFormSave();
-          }}
-          placeholder={placeholder ?? ((isFocused, value) => t(getDescriptionPlaceholderI18n(isFocused, value)))}
-          searchMentionCallback={async (payload) =>
-            await workspaceService.searchEntity(workspaceSlug?.toString() ?? "", {
-              ...payload,
-              project_id: projectId,
-            })
-          }
-          containerClassName={containerClassName}
-          uploadFile={async (blockId, file) => {
-            try {
-              const { asset_id } = await uploadEditorAsset({
-                blockId,
-                data: {
-                  entity_identifier: entityId,
-                  entity_type: fileAssetType,
-                },
-                file,
-                projectId,
-                workspaceSlug,
-              });
-              return asset_id;
-            } catch (error) {
-              console.log("Error in uploading asset:", error);
-              throw new Error("Asset upload failed. Please try again later.");
-            }
-          }}
-          duplicateFile={async (assetId: string) => {
-            try {
-              const { asset_id } = await duplicateEditorAsset({
-                assetId,
-                entityType: fileAssetType,
-                projectId,
-                workspaceSlug,
-              });
-              return asset_id;
-            } catch {
-              throw new Error("Asset duplication failed. Please try again later.");
-            }
-          }}
-        />
-      )}
+    <RichTextEditor
+      key={entityId}
+      editable={!disabled}
+      ref={editorRef}
+      id={entityId}
+      issueSequenceId={issueSequenceId}
+      disabledExtensions={disabledExtensions}
+      initialValue={localDescription}
+      value={swrDescription ?? null}
+      workspaceSlug={workspaceSlug}
+      workspaceId={workspaceDetails.id}
+      projectId={projectId}
+      dragDropEnabled
+      onChange={(description_json, description_html, options) => {
+        const previousEdit = unsavedEdit.current;
+        // With an edit pending, typing back to the saved text is an edit too: the pending one would be saved otherwise
+        if (!previousEdit && description_html === lastSavedContent.current) return;
+        setIsSubmitting("submitting");
+        unsavedEdit.current = {
+          description_html,
+          description_json,
+          // A migration update leaves no history, so it may not take a person's unsaved words along
+          isMigrationUpdate: !!options?.isMigrationUpdate && (previousEdit?.isMigrationUpdate ?? true),
+        };
+        void debouncedSave();
+      }}
+      placeholder={placeholder ?? ((isFocused, value) => t(getDescriptionPlaceholderI18n(isFocused, value)))}
+      searchMentionCallback={async (payload) =>
+        await workspaceService.searchEntity(workspaceSlug?.toString() ?? "", {
+          ...payload,
+          project_id: projectId,
+        })
+      }
+      containerClassName={containerClassName}
+      uploadFile={async (blockId, file) => {
+        try {
+          const { asset_id } = await uploadEditorAsset({
+            blockId,
+            data: {
+              entity_identifier: entityId,
+              entity_type: fileAssetType,
+            },
+            file,
+            projectId,
+            workspaceSlug,
+          });
+          return asset_id;
+        } catch (error) {
+          console.log("Error in uploading asset:", error);
+          throw new Error("Asset upload failed. Please try again later.");
+        }
+      }}
+      duplicateFile={async (assetId: string) => {
+        try {
+          const { asset_id } = await duplicateEditorAsset({
+            assetId,
+            entityType: fileAssetType,
+            projectId,
+            workspaceSlug,
+          });
+          return asset_id;
+        } catch {
+          throw new Error("Asset duplication failed. Please try again later.");
+        }
+      }}
     />
   );
 });

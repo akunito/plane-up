@@ -66,8 +66,8 @@ export const IssueTitleInput = observer(function IssueTitleInput(props: IssueTit
     const textarea = document.querySelector("#title-input");
     if (debouncedValue && debouncedValue !== value) {
       if (debouncedValue.trim().length > 0) {
-        issueOperations.update(workspaceSlug, projectId, issueId, { name: debouncedValue }).finally(() => {
-          setIsSubmitting("saved");
+        issueOperations.update(workspaceSlug, projectId, issueId, { name: debouncedValue }).then((isUpdated) => {
+          setIsSubmitting(isUpdated ? "saved" : "failed");
           hasUnsavedChanges.current = false;
           if (textarea && !textarea.matches(":focus")) {
             const trimmedTitle = debouncedValue.trim();
@@ -118,11 +118,8 @@ export const IssueTitleInput = observer(function IssueTitleInput(props: IssueTit
       if (hasUnsavedChanges.current && currentTitleRef.current.trim().length > 0) {
         issueOperations
           .update(workspaceSlug, projectId, issueId, { name: currentTitleRef.current.trim() })
-          .catch((error) => {
-            console.error("Failed to save title on unmount:", error);
-          })
-          .finally(() => {
-            setIsSubmitting("saved");
+          .then((isUpdated) => {
+            setIsSubmitting(isUpdated ? "saved" : "failed");
             hasUnsavedChanges.current = false;
           });
       }

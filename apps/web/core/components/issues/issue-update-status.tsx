@@ -24,10 +24,10 @@ export const NameDescriptionUpdateStatus = observer(function NameDescriptionUpda
           isSubmitting === "saved" ? "fade-out" : "fade-in"
         }`}
       >
-        {isSubmitting !== "submitted" && isSubmitting !== "saved" && (
-          <RefreshCw className="size-3.5 animate-spin stroke-tertiary" />
-        )}
-        <span className="text-13 text-tertiary">{isSubmitting === "submitting" ? "Saving..." : "Saved"}</span>
+        {isSubmitting === "submitting" && <RefreshCw className="size-3.5 animate-spin stroke-tertiary" />}
+        <span className={`text-13 ${isSubmitting === "failed" ? "text-danger-primary" : "text-tertiary"}`}>
+          {isSubmitting === "submitting" ? "Saving..." : isSubmitting === "failed" ? "Not saved" : "Saved"}
+        </span>
       </div>
     </>
   );
