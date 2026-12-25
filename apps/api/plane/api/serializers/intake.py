@@ -6,6 +6,7 @@
 from .base import BaseSerializer
 from .issue import IssueExpandSerializer
 from plane.db.models import IntakeIssue, Issue, State, StateGroup
+from plane.utils.partial_save import save_fields
 from plane.utils.timezone_converter import snooze_day_start
 from rest_framework import serializers
 
@@ -160,7 +161,8 @@ class IntakeIssueUpdateSerializer(BaseSerializer):
                 ).first()
                 if default_state:
                     issue.state = default_state
-                    issue.save()
+                    # This request may have saved the work item after `issue` was read
+                    save_fields(issue, "state")
         return instance
 
 

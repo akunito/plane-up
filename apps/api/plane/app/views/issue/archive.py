@@ -40,6 +40,7 @@ from plane.utils.grouper import (
 from plane.utils.issue_filters import issue_filters
 from plane.utils.order_queryset import order_issue_queryset
 from plane.utils.paginator import GroupedOffsetPaginator, SubGroupedOffsetPaginator
+from plane.utils.partial_save import save_fields
 from plane.app.permissions import allow_permission, ROLE
 from plane.utils.error_codes import ERROR_CODES
 from plane.utils.host import base_host
@@ -273,7 +274,7 @@ class IssueArchiveViewSet(BaseViewSet):
             origin=base_host(request=request, is_app=True),
         )
         issue.archived_at = timezone.now().date()
-        issue.save()
+        save_fields(issue, "archived_at")
 
         return Response({"archived_at": str(issue.archived_at)}, status=status.HTTP_200_OK)
 
@@ -297,7 +298,7 @@ class IssueArchiveViewSet(BaseViewSet):
             origin=base_host(request=request, is_app=True),
         )
         issue.archived_at = None
-        issue.save()
+        save_fields(issue, "archived_at")
 
         return Response(status=status.HTTP_204_NO_CONTENT)
 

@@ -12,6 +12,7 @@ from .project import ProjectLiteSerializer
 from .state import StateLiteSerializer
 from .user import UserLiteSerializer
 from plane.db.models import Intake, IntakeIssue, Issue, StateGroup, State
+from plane.utils.partial_save import save_fields
 from plane.utils.timezone_converter import snooze_day_start
 
 
@@ -86,7 +87,8 @@ class IntakeIssueSerializer(BaseSerializer):
                 ).first()
                 if default_state:
                     issue.state = default_state
-                    issue.save()
+                    # This request may have saved the work item after `issue` was read
+                    save_fields(issue, "state")
 
         return instance
 

@@ -3,7 +3,6 @@
 # See the LICENSE file for details.
 
 # Django imports
-from django.utils import timezone
 
 # Third Party imports
 from rest_framework import serializers
@@ -36,6 +35,7 @@ from plane.utils.content_validator import (
     validate_html_content,
     validate_binary_data,
 )
+from plane.utils.partial_save import PartialSaveMixin
 
 
 class IssueStateFlatSerializer(BaseSerializer):
@@ -241,7 +241,7 @@ class IssueCommentSerializer(BaseSerializer):
 
 ##TODO: Find a better way to write this serializer
 ## Find a better approach to save manytomany?
-class IssueCreateSerializer(BaseSerializer):
+class IssueCreateSerializer(PartialSaveMixin, BaseSerializer):
     state_detail = StateSerializer(read_only=True, source="state")
     created_by_detail = UserLiteSerializer(read_only=True, source="created_by")
     project_detail = ProjectLiteSerializer(read_only=True, source="project")
@@ -404,8 +404,7 @@ class IssueCreateSerializer(BaseSerializer):
                 batch_size=10,
             )
 
-        # Time updation occues even when other related models are updated
-        instance.updated_at = timezone.now()
+        # updated_at moves even when only related models are updated
         return super().update(instance, validated_data)
 
 

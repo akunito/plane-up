@@ -48,6 +48,7 @@ from plane.db.models import (
 )
 from plane.utils.error_codes import ERROR_CODES
 from plane.utils.order_queryset import PAGE_ORDER_BY_ALLOWLIST, sanitize_order_by
+from plane.utils.partial_save import save_fields
 
 # Local imports
 from ..base import BaseAPIView, BaseViewSet
@@ -247,7 +248,7 @@ class PageViewSet(BaseViewSet):
         )
 
         page.is_locked = True
-        page.save()
+        save_fields(page, "is_locked")
         return Response(status=status.HTTP_204_NO_CONTENT)
 
     def unlock(self, request, slug, project_id, page_id):
@@ -259,7 +260,7 @@ class PageViewSet(BaseViewSet):
         )
 
         page.is_locked = False
-        page.save()
+        save_fields(page, "is_locked")
 
         return Response(status=status.HTTP_204_NO_CONTENT)
 
@@ -280,7 +281,7 @@ class PageViewSet(BaseViewSet):
             )
 
         page.access = access
-        page.save()
+        save_fields(page, "access")
         return Response(status=status.HTTP_204_NO_CONTENT)
 
     def list(self, request, slug, project_id):

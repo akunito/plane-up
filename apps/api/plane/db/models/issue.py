@@ -178,7 +178,7 @@ class Issue(ChangeTrackerMixin, ProjectBaseModel):
         ordering = ("-created_at",)
 
     def save(self, *args, **kwargs):
-        self._ensure_default_state()
+        kwargs = self._ensure_default_state(kwargs)
         kwargs = self._sync_completed_at(kwargs)
 
         if self._state.adding:
@@ -213,22 +213,26 @@ class Issue(ChangeTrackerMixin, ProjectBaseModel):
 
                 IssueSequence.objects.create(issue=self, sequence=self.sequence_id, project=self.project)
         else:
-            # Strip the html tags using html parser
-            self.description_stripped = (
-                None
-                if (self.description_html == "" or self.description_html is None)
-                else strip_tags(self.description_html)
-            )
+            update_fields = kwargs.get("update_fields")
+            if update_fields is None or "description_html" in update_fields:
+                # Strip the html tags using html parser
+                self.description_stripped = (
+                    None
+                    if (self.description_html == "" or self.description_html is None)
+                    else strip_tags(self.description_html)
+                )
+                if update_fields is not None:
+                    kwargs["update_fields"] = {*update_fields, "description_stripped"}
             super(Issue, self).save(*args, **kwargs)
 
     def __str__(self):
         """Return name of the issue"""
         return f"{self.name} <{self.project.name}>"
 
-    def _ensure_default_state(self):
-        """Assign a default state when none is set."""
+    def _ensure_default_state(self, kwargs):
+        """Assign a default state when none is set. Returns kwargs."""
         if self.state is not None:
-            return
+            return kwargs
         try:
             from plane.db.models import State
 
@@ -236,6 +240,11 @@ class Issue(ChangeTrackerMixin, ProjectBaseModel):
             self.state = default_state or State.objects.filter(~models.Q(is_triage=True), project=self.project).first()
         except ImportError as e:
             log_exception(e)
+
+        update_fields = kwargs.get("update_fields")
+        if update_fields is not None and self.state is not None:
+            kwargs["update_fields"] = {*update_fields, "state"}
+        return kwargs
 
     def _sync_completed_at(self, kwargs):
         """Update completed_at when state changes. Returns kwargs."""

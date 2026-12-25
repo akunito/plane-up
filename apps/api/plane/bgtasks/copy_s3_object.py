@@ -60,7 +60,8 @@ def replace_asset_ids(html, tag, duplicated_assets):
 def update_description(entity, duplicated_assets, tag):
     updated_html = replace_asset_ids(entity.description_html, tag, duplicated_assets)
     entity.description_html = updated_html
-    entity.save()
+    # Only these fields: the copy may have been edited since it was read. updated_by stays, a worker has no user.
+    entity.save(update_fields=["description_html", "updated_at"])
     return updated_html
 
 
@@ -160,7 +161,7 @@ def copy_s3_objects_of_description_and_assets(entity_name, entity_identifier, pr
         if external_data:
             entity.description_json = external_data.get("description_json")
             entity.description_binary = base64.b64decode(external_data.get("description_binary"))
-            entity.save()
+            entity.save(update_fields=["description_json", "description_binary", "updated_at"])
 
         return
     except Exception as e:

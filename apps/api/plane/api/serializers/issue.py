@@ -3,7 +3,6 @@
 # See the LICENSE file for details.
 
 # Django imports
-from django.utils import timezone
 from lxml import html
 from django.db import IntegrityError
 
@@ -31,6 +30,7 @@ from plane.utils.content_validator import (
     validate_html_content,
     validate_binary_data,
 )
+from plane.utils.partial_save import PartialSaveMixin
 
 from .base import BaseSerializer
 from .cycle import CycleLiteSerializer, CycleSerializer
@@ -43,7 +43,7 @@ from django.core.exceptions import ValidationError
 from django.core.validators import URLValidator
 
 
-class IssueSerializer(BaseSerializer):
+class IssueSerializer(PartialSaveMixin, BaseSerializer):
     """
     Comprehensive work item serializer with full relationship management.
 
@@ -316,8 +316,7 @@ class IssueSerializer(BaseSerializer):
             except IntegrityError:
                 pass
 
-        # Time updation occues even when other related models are updated
-        instance.updated_at = timezone.now()
+        # updated_at moves even when only related models are updated
         return super().update(instance, validated_data)
 
     def to_representation(self, instance):

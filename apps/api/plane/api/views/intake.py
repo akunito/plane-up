@@ -400,12 +400,9 @@ class IntakeIssueDetailAPIEndpoint(BaseAPIView):
 
             # Only allow guests to edit name and description
             if project_member.role <= 5:
-                description_json = issue_data.get("description") or issue_data.get("description_json") or {}
-                issue_data = {
-                    "name": issue_data.get("name", issue.name),
-                    "description_html": issue_data.get("description_html", issue.description_html),
-                    "description_json": description_json,
-                }
+                # Only what was sent: filling in the rest from `issue` would write an old text back.
+                # The serializer takes no description_json.
+                issue_data = {field: issue_data[field] for field in ("name", "description_html") if field in issue_data}
 
             issue_serializer = IssueSerializer(
                 issue,

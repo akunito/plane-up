@@ -68,12 +68,16 @@ class Page(BaseModel):
         return f"{self.owned_by.email} <{self.name}>"
 
     def save(self, *args, **kwargs):
-        # Strip the html tags using html parser
-        self.description_stripped = (
-            None
-            if (self.description_html == "" or self.description_html is None)
-            else strip_tags(self.description_html)
-        )
+        update_fields = kwargs.get("update_fields")
+        if update_fields is None or "description_html" in update_fields:
+            # Strip the html tags using html parser
+            self.description_stripped = (
+                None
+                if (self.description_html == "" or self.description_html is None)
+                else strip_tags(self.description_html)
+            )
+            if update_fields is not None:
+                kwargs["update_fields"] = {*update_fields, "description_stripped"}
         super(Page, self).save(*args, **kwargs)
 
 

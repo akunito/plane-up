@@ -445,10 +445,11 @@ class IntakeIssueViewSet(BaseViewSet):
             ).get(pk=intake_issue.issue_id, workspace__slug=slug, project_id=project_id)
 
             if project_member and project_member.role <= ROLE.GUEST.value:
+                # Only what was sent: filling in the rest from `issue` would write an old text back
                 issue_data = {
-                    "name": issue_data.get("name", issue.name),
-                    "description_html": issue_data.get("description_html", issue.description_html),
-                    "description_json": issue_data.get("description_json", issue.description_json),
+                    field: issue_data[field]
+                    for field in ("name", "description_html", "description_json")
+                    if field in issue_data
                 }
 
             issue_current_instance = json.dumps(IssueDetailSerializer(issue).data, cls=DjangoJSONEncoder)

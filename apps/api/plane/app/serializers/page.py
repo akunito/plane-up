@@ -12,6 +12,7 @@ from plane.utils.content_validator import (
     validate_binary_data,
     validate_html_content,
 )
+from plane.utils.partial_save import PartialSaveMixin, save_fields
 from plane.db.models import (
     Page,
     PageLabel,
@@ -22,7 +23,7 @@ from plane.db.models import (
 )
 
 
-class PageSerializer(BaseSerializer):
+class PageSerializer(PartialSaveMixin, BaseSerializer):
     is_favorite = serializers.BooleanField(read_only=True)
     labels = serializers.ListField(
         child=serializers.PrimaryKeyRelatedField(queryset=Label.objects.all()),
@@ -212,14 +213,7 @@ class PageBinaryUpdateSerializer(serializers.Serializer):
 
     def update(self, instance, validated_data):
         """Update the page instance with validated data"""
-        if "description_binary" in validated_data:
-            instance.description_binary = validated_data.get("description_binary")
-
-        if "description_html" in validated_data:
-            instance.description_html = validated_data.get("description_html")
-
-        if "description_json" in validated_data:
-            instance.description_json = validated_data.get("description_json")
-
-        instance.save()
+        for name, value in validated_data.items():
+            setattr(instance, name, value)
+        save_fields(instance, *validated_data)
         return instance

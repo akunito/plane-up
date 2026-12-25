@@ -3,7 +3,6 @@
 # See the LICENSE file for details.
 
 # Django imports
-from django.utils import timezone
 from django.core.validators import URLValidator
 from django.core.exceptions import ValidationError
 from django.db import IntegrityError
@@ -47,6 +46,7 @@ from plane.utils.content_validator import (
     validate_html_content,
     validate_binary_data,
 )
+from plane.utils.partial_save import PartialSaveMixin
 
 
 class IssueFlatSerializer(BaseSerializer):
@@ -79,7 +79,7 @@ class IssueProjectLiteSerializer(BaseSerializer):
 
 ##TODO: Find a better way to write this serializer
 ## Find a better approach to save manytomany?
-class IssueCreateSerializer(BaseSerializer):
+class IssueCreateSerializer(PartialSaveMixin, BaseSerializer):
     # ids
     state_id = serializers.PrimaryKeyRelatedField(
         source="state", queryset=State.all_state_objects.all(), required=False, allow_null=True
@@ -335,8 +335,7 @@ class IssueCreateSerializer(BaseSerializer):
             except IntegrityError:
                 pass
 
-        # Time updation occues even when other related models are updated
-        instance.updated_at = timezone.now()
+        # updated_at moves even when only related models are updated
         return super().update(instance, validated_data)
 
 
